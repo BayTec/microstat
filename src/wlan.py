@@ -1,42 +1,53 @@
 import time
 import asyncio
 from config import WLAN_SSID, WLAN_PASSWORD
-from machine import idle
+from micropython import const
 from network import WLAN, STA_IF
 
-INITIAL_TIMEOUT = const(10000) # milliseconds
-RECONNECT_INTERVAL = const(60) # seconds
+CONNECT_TIMEOUT_MS = const(10_000)  # max. 10s pro Verbindungsversuch
+POLL_INTERVAL_MS = const(100)  # kurze Pause für den asyncio-Loop
+RECONNECT_INTERVAL = const(30)  # Sekunden zwischen Reconnect-Versuchen
+
 
 class WLANhandler:
-    wlan: WLAN
-    last_attempt: int
+	wlan: WLAN
+	_connecting: bool
 
-    def __init__(self) -> None:
-        self.wlan = WLAN(STA_IF)
-        self.wlan.active(True)
+	def __init__(self) -> None:
+		self.wlan = WLAN(STA_IF)
+		self.wlan.active(True)
+		self._connecting = False
 
-        print("connecting to wlan...")
-        self.connect()
+	def connected(self) -> bool:
+		return self.wlan.isconnected()
 
-        if self.connected():
-            print("connected to wlan with: ", self.wlan.ipconfig("addr4"))
+	async def run(self) -> None:
+		# Direkt nach dem Start einmal asynchron verbinden
+		await self.connect()
 
-    def connected(self) -> bool:
-        return self.wlan.isconnected()
+		while True:
+			await asyncio.sleep(RECONNECT_INTERVAL)
+			if not self.connected() and not self._connecting:
+				print("attempting wlan reconnect...")
+				await self.connect()
 
-    async def run(self) -> None:
-        while True:
-            await asyncio.sleep(RECONNECT_INTERVAL)
-            if not self.connected():
-                self.connect()
-                print("attampting wlan reconnect...")
-            
+	async def connect(self) -> None:
+		if self.connected() or self._connecting:
+			return
 
-    def connect(self) -> None:
-        self.wlan.connect(WLAN_SSID, WLAN_PASSWORD)
-        connection_start = time.ticks_ms()
-        while not self.connected():
-            if time.ticks_diff(time.ticks_ms(), connection_start) >= INITIAL_TIMEOUT:
-                print("timeout trying to connect to wlan.")
-                break
-            idle()
+		self._connecting = True
+		try:
+			print("connecting to wlan...")
+			self.wlan.connect(WLAN_SSID, WLAN_PASSWORD)
+			start_ms = time.ticks_ms()
+
+			while not self.connected():
+				if time.ticks_diff(time.ticks_ms(), start_ms) >= CONNECT_TIMEOUT_MS:
+					print("timeout trying to connect to wlan.")
+					break
+				await asyncio.sleep_ms(POLL_INTERVAL_MS)
+
+			if self.connected():
+				print("connected to wlan with:", self.wlan.ipconfig("addr4"))
+		finally:
+			self._connecting = False

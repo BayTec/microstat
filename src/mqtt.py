@@ -1,13 +1,19 @@
 import asyncio
-from config import ID, MQTT_BROKER, MQTT_USER, MQTT_PASSWORD
-from state import State, TEMPERATURE_STATE_KEY, HUMIDITY_STATE_KEY, PRESSURE_STATE_KEY, MODE_STATE_KEY, TARGET_TEMPERATURE_STATE_KEY
-from machine import idle
-from umqtt.simple import MQTTClient
+import json
+from config import ID, MQTT_BROKER, MQTT_PASSWORD, MQTT_USER
 from micropython import const
+from state import (
+	HUMIDITY_STATE_KEY,
+	MODE_STATE_KEY,
+	PRESSURE_STATE_KEY,
+	State,
+	TARGET_TEMPERATURE_STATE_KEY,
+	TEMPERATURE_STATE_KEY,
+)
+from umqtt.simple import MQTTClient
 
-
-CHECK_INTERVAL = const(1) # seconds
-RECONNECT_INTERVAL = const(30) # seconds
+CHECK_INTERVAL = const(1)  # seconds
+RECONNECT_INTERVAL = const(30)  # seconds
 
 DISCOVER = f"homeassistant/device/{ID}/config"
 STATUS = f"{ID}/status"
@@ -19,14 +25,17 @@ SENSOR_TEMPERATURE = f"{ID}/sensor/temperature"
 SENSOR_HUMIDITY = f"{ID}/sensor/humidity"
 SENSOR_PRESSURE = f"{ID}/sensor/pressure"
 
+
 class MQTTHandler:
 	client: MQTTClient
 	_connected: bool
+	_state: State | None
 
-	def __init__(self, callback) -> None:
+	def __init__(self, callback, state: State | None = None) -> None:
 		self.callback = callback
 		self._connected = False
-		self.last_attempt = 0
+		self._state = state
+
 		client = MQTTClient(
 			client_id=ID,
 			server=MQTT_BROKER,
@@ -34,19 +43,19 @@ class MQTTHandler:
 			password=MQTT_PASSWORD,
 			keepalive=60,
 		)
-		# set LWT
 		client.set_last_will(STATUS, "offline", retain=True)
-		# set callback for subscribtions
 		client.set_callback(self.callback)
-
 		self.client = client
-
-		self.connect()
 
 	def connected(self) -> bool:
 		return self._connected
 
+	def set_state(self, state: State) -> None:
+		self._state = state
+
 	async def run(self) -> None:
+		self.connect()
+
 		while True:
 			if self.connected():
 				try:
@@ -56,45 +65,67 @@ class MQTTHandler:
 					print("MQTT check_msg error:", e)
 					self._connected = False
 			else:
-				while not self.connected():
-					await asyncio.sleep(RECONNECT_INTERVAL)
-					self.connect()
+				await asyncio.sleep(RECONNECT_INTERVAL)
+				self.connect()
+
+	def _publish_discovery(self) -> None:
+		try:
+			with open("files/discovery.json", "r") as f:
+				discovery_data = json.load(f)
+
+			if isinstance(discovery_data, dict):
+				discovery_data.pop("_meta", None)
+
+			self.client.publish(DISCOVER, json.dumps(discovery_data), retain=True)
+		except Exception as e:
+			print("MQTT discovery publish error:", e)
 
 	def connect(self) -> None:
 		if self._connected:
 			return
 
 		try:
-			client = self.client
 			print("connecting to mqtt broker...")
-			client.connect()
-			idle()
+			self.client.connect()
 			print("mqtt broker connected.")
 			self._connected = True
 
-			# discover for homeassistent
-			client.publish(DISCOVER, open("files/discovery.json", "r").read(), retain=True)
+			self._publish_discovery()
+			self.client.subscribe(TARGET_TEMP_SET)
+			self.client.subscribe(MODE_SET)
+			self.client.publish(STATUS, "online", retain=True)
 
-			# subscribe topics
-			client.subscribe(TARGET_TEMP_SET)
-			client.subscribe(MODE_SET)
-
-			# report online
-			client.publish(STATUS, "online", retain=True)
-
+			# Aktuellen Zustand direkt nach dem Verbinden/Reconnect synchronisieren
+			self.publish_full_state()
 		except Exception as e:
 			print("MQTT connection failed:", e)
 			self._connected = False
-		
+
 	def publish(self, topic: str, msg: str, retain: bool = False) -> None:
-		if self.connected():
-			try:
-				self.client.publish(topic, msg, retain)
-			except Exception as e:
-				print("MQTT publish error:", e)
-				self._connected = False
+		if not self._connected:
+			return
+
+		try:
+			self.client.publish(topic, msg, retain)
+		except Exception as e:
+			print("MQTT publish error:", e)
+			self._connected = False
+
+	def publish_full_state(self, state: State | None = None) -> None:
+		target_state = state if state is not None else self._state
+		if not self._connected or target_state is None:
+			return
+
+		self.publish(SENSOR_TEMPERATURE, str(target_state.get(TEMPERATURE_STATE_KEY)))
+		self.publish(SENSOR_HUMIDITY, str(target_state.get(HUMIDITY_STATE_KEY)))
+		self.publish(SENSOR_PRESSURE, str(target_state.get(PRESSURE_STATE_KEY)))
+		self.publish(TARGET_TEMP_STATE, str(target_state.get(TARGET_TEMPERATURE_STATE_KEY)))
+		self.publish(MODE_STATE, str(target_state.get(MODE_STATE_KEY)))
 
 	def handle_state_change(self, state: State, delta: list) -> None:
+		if not self._connected:
+			return
+
 		if TEMPERATURE_STATE_KEY in delta:
 			self.publish(SENSOR_TEMPERATURE, str(state.get(TEMPERATURE_STATE_KEY)))
 		if HUMIDITY_STATE_KEY in delta:
@@ -105,4 +136,3 @@ class MQTTHandler:
 			self.publish(TARGET_TEMP_STATE, str(state.get(TARGET_TEMPERATURE_STATE_KEY)))
 		if MODE_STATE_KEY in delta:
 			self.publish(MODE_STATE, str(state.get(MODE_STATE_KEY)))
-		pass

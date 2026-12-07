@@ -1,13 +1,14 @@
 import asyncio
 import mqtt
 from state import State, TARGET_TEMPERATURE_STATE_KEY, MODE_STATE_KEY, TEMPERATURE_STATE_KEY, PRESSURE_STATE_KEY, HUMIDITY_STATE_KEY
-from mode import next_mode
+from mode import next_mode, AUTO_MODE, HEAT_MODE, OFF_MODE
 from rotary_encoder import RotaryEncoder
 from wlan import WLANhandler
 from relay import Relay
 from thermostat import Thermostat
 from display import Display
 from micropython import const
+from machine import I2C, Pin
 from asyncio_extensions import Subscription, subscribe_event
 
 # --- PIN assignment ---
@@ -21,6 +22,10 @@ SCL_PIN = const(22)
 SDA_PIN = const(21)
 # /--- PIN assignment ---
 
+# --- I2C ---
+I2C_FREQ = const(400000)
+# /--- I2C ---
+
 # --- FIXED VALUES WLANhandler
 CYCLE_INTERVAL = const(0.1) # seconds
 
@@ -28,6 +33,10 @@ TARGET_TEMP_MAX = const(25.0)
 TARGET_TEMP_MIN = const(7.0)
 TARGET_TEMP_STEP_SIZE = const(0.5)
 # /--- FIXED VALUES ---
+
+# --- Other fixed values ---
+VALID_MODES = (AUTO_MODE, HEAT_MODE, OFF_MODE)
+# /--- Other fixed values ---
 
 
 class App:
@@ -55,9 +64,9 @@ class App:
 
 		self.relay = Relay(pin=RELAY_PIN)
 
-		self.thermostat = Thermostat(scl=SCL_PIN, sda=SDA_PIN)
-
-		self.display = Display(scl=SCL_PIN, sda=SDA_PIN)
+		self.i2c = I2C(0, scl=Pin(SCL_PIN), sda=Pin(SDA_PIN), freq=I2C_FREQ)
+		self.thermostat = Thermostat(scl=SCL_PIN, sda=SDA_PIN, i2c=self.i2c)
+		self.display = Display(scl=SCL_PIN, sda=SDA_PIN, i2c=self.i2c)
 		# /--- HARDWARE ---
 
 		# --- WLAN ---
@@ -65,7 +74,7 @@ class App:
 		# /--- WLAN ---
 
 		# --- MQTT ---
-		self.mqtt_handler = mqtt.MQTTHandler(self.mqtt_callback)
+		self.mqtt_handler = mqtt.MQTTHandler(self.mqtt_callback, state=self.state)
 		# /--- MQTT ---
 
 		# --- STATE ---
@@ -155,17 +164,38 @@ class App:
 
 		return new_target_temp
 
-	def mqtt_callback(self, topic: bytes, msg: bytes):
-		topic_str = topic.decode()
-		msg_str = msg.decode()
+	def mqtt_callback(self, topic: bytes, msg: bytes) -> None:
+		try:
+			topic_str = topic.decode()
+			msg_str = msg.decode().strip()
+		except Exception as e:
+			print("MQTT decode error:", e)
+			return
 
 		state = self.state
-
 		state.begin()
+
 		if topic_str == mqtt.TARGET_TEMP_SET:
-			state.set(TARGET_TEMPERATURE_STATE_KEY, float(msg_str))
+			try:
+				value = float(msg_str)
+			except ValueError:
+				print("Invalid target temp payload:", msg_str)
+				return
+
+			# NaN / Inf abfangen
+			if value != value or abs(value) == float("inf"):
+				print("Non-finite target temp payload:", msg_str)
+				return
+
+			normalized = self._normalize_target_temperature(value)
+			state.set(TARGET_TEMPERATURE_STATE_KEY, normalized)
+
 		elif topic_str == mqtt.MODE_SET:
+			if msg_str not in VALID_MODES:
+				print("Invalid mode payload:", msg_str)
+				return
 			state.set(MODE_STATE_KEY, msg_str)
+
 		state.commit()
 
 	# /--- FUNCTION DECLARATION ---
