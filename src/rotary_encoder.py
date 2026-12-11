@@ -1,10 +1,11 @@
 from asyncio import Event, ThreadSafeFlag, create_task, sleep_ms
-from machine import Pin 
+import machine
+from machine import Pin
 from micropython import const
-import time
 
-ROTARY_DEBOUNCE = const(50) # milliseconds
-BUTTON_DEBOUNCE = const(50) # milliseconds
+ROTARY_DEBOUNCE = const(50)  # milliseconds
+BUTTON_DEBOUNCE = const(50)  # milliseconds
+
 
 class RotaryEncoder:
 	rotary_event: Event
@@ -30,18 +31,27 @@ class RotaryEncoder:
 		self._clk = Pin(clk, Pin.IN, Pin.PULL_UP)
 		self._dt = Pin(dt, Pin.IN, Pin.PULL_UP)
 		self._sw = Pin(sw, Pin.IN, Pin.PULL_UP)
- 
-		self._clk.irq(trigger=Pin.IRQ_FALLING | Pin.IRQ_RISING,
-					 handler=self._rotary_irq_callback)
+
+		self._clk.irq(
+			trigger=Pin.IRQ_FALLING | Pin.IRQ_RISING,
+			handler=self._rotary_irq_callback,
+		)
 		self._sw.irq(trigger=Pin.IRQ_RISING, handler=self._button_irq_callback)
 
+	async def run(self) -> None:
 		create_task(self._rotary_flag_listener())
-		create_task(self._button_flag_listener())
-		pass
+		await self._button_flag_listener()
 
 	def drain_delta(self) -> int:
+		if hasattr(machine, "disable_irq"):
+			irq_state = machine.disable_irq()
+			delta = self._delta
+			self._delta = 0
+			machine.enable_irq(irq_state)
+			return delta
+
 		delta = self._delta
-		self._delta = 0
+		self._delta -= delta
 		return delta
 
 	def _rotary_irq_callback(self, _) -> None:

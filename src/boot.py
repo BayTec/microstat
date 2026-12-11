@@ -4,6 +4,7 @@ from config import ID
 
 DISCOVERY_DIR = "files"
 DISCOVERY_FILE = f"{DISCOVERY_DIR}/discovery.json"
+SCHEMA_VERSION = 2
 
 
 def file_exists(path: str) -> bool:
@@ -23,7 +24,7 @@ def generate_discovery_config(device_id: str) -> dict:
 	return {
 		"_meta": {
 			"device_id": device_id,
-			"schema_version": 1,
+			"schema_version": SCHEMA_VERSION,
 		},
 		"dev": {
 			"identifiers": [f"{device_id}"],
@@ -50,6 +51,7 @@ def generate_discovery_config(device_id: str) -> dict:
 				"temperature_state_topic": f"{device_id}/target_temp/state",
 				"mode_command_topic": f"{device_id}/mode/set",
 				"mode_state_topic": f"{device_id}/mode/state",
+				"action_topic": f"{device_id}/action",
 				"modes": ["off", "heat", "auto"],
 				"min_temp": 7,
 				"max_temp": 25,
@@ -71,6 +73,16 @@ def generate_discovery_config(device_id: str) -> dict:
 				"device_class": "atmospheric_pressure",
 				"unit_of_measurement": "hPa",
 			},
+			"sensor_error": {
+				"platform": "binary_sensor",
+				"name": "Sensor Error",
+				"unique_id": f"{device_id}_sensor_error",
+				"state_topic": f"{device_id}/sensor/error",
+				"device_class": "problem",
+				"entity_category": "diagnostic",
+				"payload_on": "ON",
+				"payload_off": "OFF",
+			},
 		},
 	}
 
@@ -80,8 +92,10 @@ def should_regenerate(path: str, current_device_id: str) -> bool:
 		with open(path, "r") as f:
 			data = json.load(f)
 
-		stored_id = data.get("_meta", {}).get("device_id")
-		return stored_id != current_device_id
+		meta = data.get("_meta", {})
+		stored_id = meta.get("device_id")
+		stored_version = meta.get("schema_version")
+		return stored_id != current_device_id or stored_version != SCHEMA_VERSION
 	except Exception:
 		return True
 

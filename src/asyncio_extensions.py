@@ -14,8 +14,8 @@ def subscribe_event(event: Event, listener) -> Subscription:
     async def listen():
         try: 
             while True:
-                event.clear()
                 await event.wait()
+                event.clear()
                 listener()
         except CancelledError: 
             pass

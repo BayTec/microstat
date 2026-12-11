@@ -4,8 +4,8 @@ A smart thermostat built with MicroPython for ESP32 (ESP32-C6), featuring temper
 
 ## Features
 
-- **Temperature Control**: Automated heating control via active-low relay (`±0.4` °C hysteresis and `60` s minimum switch interval)
-- **Environmental Monitoring**: BME280 sensor (`5` s polling with a 10-sample moving average) for temperature, humidity, and pressure
+- **Temperature Control**: Automated heating control via active-low relay (`±0.4` °C hysteresis, `60` s minimum switch interval with deferred switching, and sensor-fault fail-safe)
+- **Environmental Monitoring**: BME280 sensor (`5` s polling with a 10-sample moving average, error recovery, and fault reporting) for temperature, humidity, and pressure
 - **User Interface**: SH1106 128×64 OLED display with mode icons, `°C` formatting, subtle WiFi/MQTT status indicators, and rotary encoder + button control
 - **Connectivity**: Roaming-resilient WiFi (`PM_NONE`) and MQTT integration with Home Assistant device auto-discovery and LWT availability
 - **Operating Modes**: Three thermostat modes (`auto`, `heat`, `off`)
@@ -133,7 +133,7 @@ microstat/
 - **Display**:
   - Top-left: Mode icon (cycle arrows for `auto`, flame for `heat`, power symbol for `off`)
   - Top-right: Subtle WiFi (`7×5` wave icon / dot when offline) and MQTT (`5×5` `M` / dot when offline) indicators
-  - Center: Current temperature (`°C`)
+  - Center: Current temperature (`°C`), or `ERR!` / `CHECK SENSOR` if the BME280 fails for `60` s
   - Bottom-left: Target temperature (`°C`)
   - Bottom-right: Current humidity (`%`)
 
@@ -144,9 +144,11 @@ microstat/
 - `<id>/target_temp/state`: Current target temperature
 - `<id>/mode/set`: Set operating mode (`auto`, `heat`, `off`)
 - `<id>/mode/state`: Current operating mode
+- `<id>/action`: Current HVAC action (`heating`, `idle`, `off`)
 - `<id>/sensor/temperature`: Current temperature (°C)
 - `<id>/sensor/humidity`: Current humidity (%)
 - `<id>/sensor/pressure`: Current pressure (hPa)
+- `<id>/sensor/error`: BME280 sensor fault diagnostic (`ON` / `OFF`)
 
 ### Operating Modes
 The thermostat supports three modes controlled via the button or MQTT:

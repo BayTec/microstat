@@ -9,6 +9,8 @@ TARGET_TEMPERATURE_STATE_KEY = const("target_temperature")
 MODE_STATE_KEY = const("mode")
 WLAN_CONNECTED_STATE_KEY = const("wlan_connected")
 MQTT_CONNECTED_STATE_KEY = const("mqtt_connected")
+RELAY_ACTIVE_STATE_KEY = const("relay_active")
+SENSOR_HEALTHY_STATE_KEY = const("sensor_healthy")
 
 DEFAULT_TARGET_TEMP = const(20.0)
 TARGET_TEMP_MAX = const(25.0)
@@ -46,6 +48,8 @@ class State:
             MODE_STATE_KEY: mode,
             WLAN_CONNECTED_STATE_KEY: False,
             MQTT_CONNECTED_STATE_KEY: False,
+            RELAY_ACTIVE_STATE_KEY: False,
+            SENSOR_HEALTHY_STATE_KEY: True,
         }
         self._pending = {}
         self._delta = []

@@ -6,6 +6,7 @@ from state import (
 	TARGET_TEMPERATURE_STATE_KEY,
 	HUMIDITY_STATE_KEY,
 	MODE_STATE_KEY,
+	SENSOR_HEALTHY_STATE_KEY,
 	WLAN_CONNECTED_STATE_KEY,
 	MQTT_CONNECTED_STATE_KEY,
 )
@@ -14,7 +15,7 @@ from machine import Pin, I2C
 from micropython import const
 
 WIDTH = const(128)
-HEIGTH = const(64)
+HEIGHT = const(64)
 FREQUENCY = const(400000)
 
 STATUS_ICON_Y = const(2)
@@ -86,6 +87,16 @@ _DEGREE_ICON = (
 )
 _DEGREE_ICON_WIDTH = const(3)
 _DEGREE_ADVANCE = const(4)
+
+_DISPLAYED_KEYS = (
+	TEMPERATURE_STATE_KEY,
+	TARGET_TEMPERATURE_STATE_KEY,
+	HUMIDITY_STATE_KEY,
+	MODE_STATE_KEY,
+	SENSOR_HEALTHY_STATE_KEY,
+	WLAN_CONNECTED_STATE_KEY,
+	MQTT_CONNECTED_STATE_KEY,
+)
 
 
 def _draw_bitmap(
@@ -187,36 +198,35 @@ def text_scaled(
 
 
 class Display:
-	scl: Pin
-	sda: Pin
 	i2c: I2C
 	display: SH1106_I2C
 
 	def __init__(self, scl: int, sda: int, i2c: I2C | None = None) -> None:
-		self.scl = Pin(scl)
-		self.sda = Pin(sda)
-
 		if i2c is None:
-			self.i2c = I2C(0, scl=self.scl, sda=self.sda, freq=FREQUENCY)
+			self.i2c = I2C(0, scl=Pin(scl), sda=Pin(sda), freq=FREQUENCY)
 		else:
 			self.i2c = i2c
 
-		self.display = SH1106_I2C(WIDTH, HEIGTH, self.i2c)
+		self.display = SH1106_I2C(WIDTH, HEIGHT, self.i2c)
 
-	def handle_state_change(self, state: State) -> None:
+	def handle_state_change(
+		self, state: State, delta: list | None = None
+	) -> None:
+		if delta is not None and not any(key in delta for key in _DISPLAYED_KEYS):
+			return
+
 		temperature = state.get(TEMPERATURE_STATE_KEY)
 		target_temperature = state.get(TARGET_TEMPERATURE_STATE_KEY)
 		humidity = state.get(HUMIDITY_STATE_KEY)
 		mode = state.get(MODE_STATE_KEY)
+		sensor_healthy = bool(state.get(SENSOR_HEALTHY_STATE_KEY))
 		wlan_connected = bool(state.get(WLAN_CONNECTED_STATE_KEY))
 		mqtt_connected = bool(state.get(MQTT_CONNECTED_STATE_KEY))
 
 		display = self.display
-		temp_text = f"{temperature}°C"
-		temp_x = max(0, (WIDTH - _measure_text_width(temp_text, scale=2)) // 2)
 
 		display.fill(0)
-		display.text(f"{humidity}%", 87, 55)
+		display.text(f"{humidity}%" if sensor_healthy else "--.-%", 87, 55)
 		text_scaled(display, f"{target_temperature}°C", 0, 55, scale=1)
 		_draw_mode_indicator(display, mode)
 		_draw_status_indicator(
@@ -235,5 +245,15 @@ class Display:
 			MQTT_ICON_X,
 			STATUS_ICON_Y,
 		)
-		text_scaled(display, temp_text, temp_x, 23, scale=2)
+		if sensor_healthy:
+			temp_text = f"{temperature}°C"
+			temp_x = max(0, (WIDTH - _measure_text_width(temp_text, scale=2)) // 2)
+			text_scaled(display, temp_text, temp_x, 23, scale=2)
+		else:
+			err_text = "ERR!"
+			err_x = (WIDTH - _measure_text_width(err_text, scale=2)) // 2
+			text_scaled(display, err_text, err_x, 18, scale=2)
+			hint_text = "CHECK SENSOR"
+			hint_x = (WIDTH - _measure_text_width(hint_text, scale=1)) // 2
+			display.text(hint_text, hint_x, 38)
 		display.show()

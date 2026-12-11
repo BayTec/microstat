@@ -7,8 +7,10 @@ from state import (
     TEMPERATURE_STATE_KEY,
     PRESSURE_STATE_KEY,
     HUMIDITY_STATE_KEY,
+    SENSOR_HEALTHY_STATE_KEY,
     WLAN_CONNECTED_STATE_KEY,
     MQTT_CONNECTED_STATE_KEY,
+    RELAY_ACTIVE_STATE_KEY,
     TARGET_TEMP_STEP_SIZE,
     normalize_target_temperature,
 )
@@ -57,12 +59,13 @@ class App:
     wlan_handler: WLANhandler
     mqtt_handler: mqtt.MQTTHandler
 
-    _sensor_event_subscribtion: Subscription
-    _rotary_event_subscribtion: Subscription
-    _button_event_subscribtion: Subscription
-    _wlan_connection_subscribtion: Subscription
-    _mqtt_connection_subscribtion: Subscription
-    _state_changed_event_subscribtion: Subscription
+    _sensor_event_subscription: Subscription
+    _rotary_event_subscription: Subscription
+    _button_event_subscription: Subscription
+    _wlan_connection_subscription: Subscription
+    _mqtt_connection_subscription: Subscription
+    _relay_state_subscription: Subscription
+    _state_changed_event_subscription: Subscription
     _initial_relay_synced: bool
 
     def __init__(self) -> None:
@@ -107,33 +110,39 @@ class App:
     async def run(self) -> None:
         wdt = WDT(timeout=WDT_TIMEOUT_MS)
 
-        self._sensor_event_subscribtion = subscribe_event(
+        self._sensor_event_subscription = subscribe_event(
             self.thermostat.sensor_event, self._sensor_event_listener
         )
 
-        self._rotary_event_subscribtion = subscribe_event(
+        self._rotary_event_subscription = subscribe_event(
             self.rotary_encoder.rotary_event, self._rotary_event_listener
         )
 
-        self._button_event_subscribtion = subscribe_event(
+        self._button_event_subscription = subscribe_event(
             self.rotary_encoder.button_event, self._button_event_listener
         )
 
-        self._wlan_connection_subscribtion = subscribe_event(
+        self._wlan_connection_subscription = subscribe_event(
             self.wlan_handler.connection_event, self._wlan_connection_listener
         )
 
-        self._mqtt_connection_subscribtion = subscribe_event(
+        self._mqtt_connection_subscription = subscribe_event(
             self.mqtt_handler.connection_event, self._mqtt_connection_listener
         )
 
-        self._state_changed_event_subscribtion = subscribe_event(
+        self._relay_state_subscription = subscribe_event(
+            self.relay.state_changed_event, self._relay_state_listener
+        )
+
+        self._state_changed_event_subscription = subscribe_event(
             self.state.changed_event, self._state_changed_event_listener
         )
 
         self.display.handle_state_change(self.state)
 
         asyncio.create_task(self.thermostat.run())
+        asyncio.create_task(self.rotary_encoder.run())
+        asyncio.create_task(self.relay.run())
         asyncio.create_task(self.wlan_handler.run())
         asyncio.create_task(self.mqtt_handler.run())
         asyncio.create_task(self.persistence.run())
@@ -148,18 +157,16 @@ class App:
     def _sensor_event_listener(self) -> None:
         thermostat = self.thermostat
 
-        new_temp = thermostat.temperature
-        new_hum = thermostat.humidity
-        new_pres = thermostat.pressure
-
         state = self.state
         state.begin()
-        state.set(TEMPERATURE_STATE_KEY, new_temp)
-        state.set(HUMIDITY_STATE_KEY, new_hum)
-        state.set(PRESSURE_STATE_KEY, new_pres)
+        state.set(SENSOR_HEALTHY_STATE_KEY, thermostat.sensor_healthy)
+        if thermostat.sensor_healthy:
+            state.set(TEMPERATURE_STATE_KEY, thermostat.temperature)
+            state.set(HUMIDITY_STATE_KEY, thermostat.humidity)
+            state.set(PRESSURE_STATE_KEY, thermostat.pressure)
         state.commit()
 
-        if not self._initial_relay_synced:
+        if not self._initial_relay_synced and thermostat.sensor_healthy:
             self._initial_relay_synced = True
             self.relay.handle_state_change(state, [TEMPERATURE_STATE_KEY])
 
@@ -193,6 +200,12 @@ class App:
         state.set(MQTT_CONNECTED_STATE_KEY, self.mqtt_handler.connected())
         state.commit()
 
+    def _relay_state_listener(self) -> None:
+        state = self.state
+        state.begin()
+        state.set(RELAY_ACTIVE_STATE_KEY, self.relay.status())
+        state.commit()
+
     def _state_changed_event_listener(self) -> None:
         state = self.state
         delta = state.drain_delta()
@@ -201,7 +214,7 @@ class App:
             return
 
         self.relay.handle_state_change(state, delta)
-        self.display.handle_state_change(state)
+        self.display.handle_state_change(state, delta)
         self.mqtt_handler.handle_state_change(state, delta)
         self.persistence.handle_state_change(state, delta)
 
@@ -214,7 +227,6 @@ class App:
             return
 
         state = self.state
-        state.begin()
 
         if topic_str == mqtt.TARGET_TEMP_SET:
             try:
@@ -229,15 +241,17 @@ class App:
                 return
 
             normalized = normalize_target_temperature(value)
+            state.begin()
             state.set(TARGET_TEMPERATURE_STATE_KEY, normalized)
+            state.commit()
 
         elif topic_str == mqtt.MODE_SET:
             if msg_str not in VALID_MODES:
                 print("Invalid mode payload:", msg_str)
                 return
+            state.begin()
             state.set(MODE_STATE_KEY, msg_str)
-
-        state.commit()
+            state.commit()
 
     # /--- FUNCTION DECLARATION ---
 

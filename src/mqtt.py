@@ -3,10 +3,13 @@ import json
 import time
 from config import ID, MQTT_BROKER, MQTT_PASSWORD, MQTT_USER
 from micropython import const
+from mode import OFF_MODE
 from state import (
     HUMIDITY_STATE_KEY,
     MODE_STATE_KEY,
     PRESSURE_STATE_KEY,
+    RELAY_ACTIVE_STATE_KEY,
+    SENSOR_HEALTHY_STATE_KEY,
     State,
     TARGET_TEMPERATURE_STATE_KEY,
     TEMPERATURE_STATE_KEY,
@@ -27,9 +30,11 @@ TARGET_TEMP_STATE = f"{ID}/target_temp/state"
 TARGET_TEMP_SET = f"{ID}/target_temp/set"
 MODE_STATE = f"{ID}/mode/state"
 MODE_SET = f"{ID}/mode/set"
+ACTION_STATE = f"{ID}/action"
 SENSOR_TEMPERATURE = f"{ID}/sensor/temperature"
 SENSOR_HUMIDITY = f"{ID}/sensor/humidity"
 SENSOR_PRESSURE = f"{ID}/sensor/pressure"
+SENSOR_ERROR = f"{ID}/sensor/error"
 
 
 class MQTTHandler:
@@ -40,6 +45,7 @@ class MQTTHandler:
     _wlan_handler: object
     _last_tx_ms: int
     _connected_link_generation: int
+    _discovery_published: bool
 
     def __init__(
         self,
@@ -54,6 +60,7 @@ class MQTTHandler:
         self._wlan_handler = wlan_handler
         self._last_tx_ms = time.ticks_ms()
         self._connected_link_generation = 0
+        self._discovery_published = False
         self.client = self._create_client()
 
     def _create_client(self) -> MQTTClient:
@@ -182,7 +189,9 @@ class MQTTHandler:
             self.client.connect(timeout=SOCKET_TIMEOUT_S)
             self._set_socket_timeout()
 
-            self._publish_discovery()
+            if not self._discovery_published:
+                self._publish_discovery()
+                self._discovery_published = True
             self.client.subscribe(TARGET_TEMP_SET)
             self.client.subscribe(MODE_SET)
             self._set_socket_timeout()
@@ -216,18 +225,35 @@ class MQTTHandler:
         if not self._connected or target_state is None:
             return
 
-        self.publish(SENSOR_TEMPERATURE, str(target_state.get(TEMPERATURE_STATE_KEY)))
-        self.publish(SENSOR_HUMIDITY, str(target_state.get(HUMIDITY_STATE_KEY)))
-        self.publish(SENSOR_PRESSURE, str(target_state.get(PRESSURE_STATE_KEY)))
+        sensor_healthy = bool(target_state.get(SENSOR_HEALTHY_STATE_KEY))
+        self.publish(SENSOR_ERROR, "OFF" if sensor_healthy else "ON")
+        if sensor_healthy:
+            self.publish(
+                SENSOR_TEMPERATURE, str(target_state.get(TEMPERATURE_STATE_KEY))
+            )
+            self.publish(SENSOR_HUMIDITY, str(target_state.get(HUMIDITY_STATE_KEY)))
+            self.publish(SENSOR_PRESSURE, str(target_state.get(PRESSURE_STATE_KEY)))
         self.publish(
             TARGET_TEMP_STATE, str(target_state.get(TARGET_TEMPERATURE_STATE_KEY))
         )
         self.publish(MODE_STATE, str(target_state.get(MODE_STATE_KEY)))
+        self.publish(ACTION_STATE, self._resolve_action(target_state))
+
+    @staticmethod
+    def _resolve_action(state: State) -> str:
+        if state.get(RELAY_ACTIVE_STATE_KEY):
+            return "heating"
+        if state.get(MODE_STATE_KEY) == OFF_MODE:
+            return "off"
+        return "idle"
 
     def handle_state_change(self, state: State, delta: list) -> None:
         if not self._connected:
             return
 
+        if SENSOR_HEALTHY_STATE_KEY in delta:
+            sensor_healthy = bool(state.get(SENSOR_HEALTHY_STATE_KEY))
+            self.publish(SENSOR_ERROR, "OFF" if sensor_healthy else "ON")
         if TEMPERATURE_STATE_KEY in delta:
             self.publish(SENSOR_TEMPERATURE, str(state.get(TEMPERATURE_STATE_KEY)))
         if HUMIDITY_STATE_KEY in delta:
@@ -240,3 +266,5 @@ class MQTTHandler:
             )
         if MODE_STATE_KEY in delta:
             self.publish(MODE_STATE, str(state.get(MODE_STATE_KEY)))
+        if RELAY_ACTIVE_STATE_KEY in delta or MODE_STATE_KEY in delta:
+            self.publish(ACTION_STATE, self._resolve_action(state))
