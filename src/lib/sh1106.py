@@ -72,7 +72,7 @@
 # display.show()
 
 from micropython import const
-import utime as time
+import time
 import framebuf
 
 

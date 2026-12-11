@@ -41,7 +41,7 @@
 #
 
 import time
-from ustruct import unpack, unpack_from
+from struct import unpack, unpack_from
 from array import array
 
 # BME280 default address.

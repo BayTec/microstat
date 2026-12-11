@@ -35,17 +35,17 @@ A smart thermostat built with MicroPython for ESP32, featuring temperature contr
 
 ### Development Environment
 - Python 3.14+
-- MicroPython 1.27+ firmware on ESP32
+- MicroPython 1.29+ firmware on ESP32 (`ESP32_GENERIC_C6` for ESP32-C6)
 - mpremote tool for deployment
 
 ### Python Dependencies
 These are only required for a better development experience
 See `requirements.txt`:
 ```
-micropython-esp32-stubs==1.27.0.post1
-micropython-stdlib-stubs==1.27.0
-mpremote==1.27.0
-platformdirs==4.5.1
+micropython-esp32-stubs==1.29.0.post1
+micropython-stdlib-stubs==1.29.0.post2
+mpremote==1.29.0
+platformdirs==4.14.10
 pyserial==3.5
 ```
 
