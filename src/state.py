@@ -1,4 +1,4 @@
-from mode import  AUTO_MODE
+from mode import AUTO_MODE
 from asyncio import Event
 from micropython import const
 
@@ -10,6 +10,20 @@ MODE_STATE_KEY = const("mode")
 WLAN_CONNECTED_STATE_KEY = const("wlan_connected")
 MQTT_CONNECTED_STATE_KEY = const("mqtt_connected")
 
+DEFAULT_TARGET_TEMP = const(20.0)
+TARGET_TEMP_MAX = const(25.0)
+TARGET_TEMP_MIN = const(7.0)
+TARGET_TEMP_STEP_SIZE = const(0.5)
+
+
+def normalize_target_temperature(value: float) -> float:
+    if value > TARGET_TEMP_MAX:
+        return TARGET_TEMP_MAX
+    if value < TARGET_TEMP_MIN:
+        return TARGET_TEMP_MIN
+    return value
+
+
 class State:
     changed_event: Event
 
@@ -17,15 +31,19 @@ class State:
     _pending: dict
     _delta: list
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        target_temperature: float = DEFAULT_TARGET_TEMP,
+        mode: str = AUTO_MODE,
+    ) -> None:
         self.changed_event = Event()
 
         self._values = {
             TEMPERATURE_STATE_KEY: 20.0,
             HUMIDITY_STATE_KEY: 40.0,
             PRESSURE_STATE_KEY: 960.00,
-            TARGET_TEMPERATURE_STATE_KEY: 20.0,
-            MODE_STATE_KEY: AUTO_MODE,
+            TARGET_TEMPERATURE_STATE_KEY: target_temperature,
+            MODE_STATE_KEY: mode,
             WLAN_CONNECTED_STATE_KEY: False,
             MQTT_CONNECTED_STATE_KEY: False,
         }

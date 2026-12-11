@@ -103,6 +103,7 @@ thermostat/
 │   ├── rotary_encoder.py    # Rotary encoder handling
 │   ├── relay.py             # Relay control logic
 │   ├── state.py             # Application state management
+│   ├── persistence.py       # Persistent mode & target temperature storage
 │   ├── mode.py              # Thermostat operating modes
 │   ├── wlan.py              # WiFi connection handling
 │   ├── mqtt.py              # MQTT client and topics

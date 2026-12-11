@@ -9,8 +9,11 @@ from state import (
     HUMIDITY_STATE_KEY,
     WLAN_CONNECTED_STATE_KEY,
     MQTT_CONNECTED_STATE_KEY,
+    TARGET_TEMP_STEP_SIZE,
+    normalize_target_temperature,
 )
-from mode import next_mode, AUTO_MODE, HEAT_MODE, OFF_MODE
+from mode import next_mode, VALID_MODES
+from persistence import StatePersistence
 from rotary_encoder import RotaryEncoder
 from wlan import WLANhandler
 from relay import Relay
@@ -37,20 +40,16 @@ I2C_FREQ = const(400000)
 
 # --- FIXED VALUES WLANhandler
 CYCLE_INTERVAL = const(0.1)  # seconds
-
-TARGET_TEMP_MAX = const(25.0)
-TARGET_TEMP_MIN = const(7.0)
-TARGET_TEMP_STEP_SIZE = const(0.5)
 # /--- FIXED VALUES ---
 
 # --- Other fixed values ---
-VALID_MODES = (AUTO_MODE, HEAT_MODE, OFF_MODE)
 WDT_TIMEOUT_MS = const(60_000)  # 60s Timeout als Sicherheitsnetz
 # /--- Other fixed values ---
 
 
 class App:
     state: State
+    persistence: StatePersistence
     rotary_encoder: RotaryEncoder
     relay: Relay
     thermostat: Thermostat
@@ -64,10 +63,17 @@ class App:
     _wlan_connection_subscribtion: Subscription
     _mqtt_connection_subscribtion: Subscription
     _state_changed_event_subscribtion: Subscription
+    _initial_relay_synced: bool
 
     def __init__(self) -> None:
         # --- STATE ---
-        self.state = State()
+        self.persistence = StatePersistence()
+        restored_mode, restored_target_temp = self.persistence.load()
+        self.state = State(
+            target_temperature=restored_target_temp,
+            mode=restored_mode,
+        )
+        self._initial_relay_synced = False
         # /--- STATE ---
 
         # --- HARDWARE ---
@@ -126,6 +132,7 @@ class App:
         asyncio.create_task(self.thermostat.run())
         asyncio.create_task(self.wlan_handler.run())
         asyncio.create_task(self.mqtt_handler.run())
+        asyncio.create_task(self.persistence.run())
 
         while True:
             wdt.feed()
@@ -148,11 +155,15 @@ class App:
         state.set(PRESSURE_STATE_KEY, new_pres)
         state.commit()
 
+        if not self._initial_relay_synced:
+            self._initial_relay_synced = True
+            self.relay.handle_state_change(state, [TEMPERATURE_STATE_KEY])
+
     def _rotary_event_listener(self) -> None:
         state = self.state
         target_temp = float(state.get(TARGET_TEMPERATURE_STATE_KEY))
         delta = self.rotary_encoder.drain_delta()
-        new_target_temp = self._normalize_target_temperature(
+        new_target_temp = normalize_target_temperature(
             target_temp + delta * TARGET_TEMP_STEP_SIZE
         )
         state.begin()
@@ -188,16 +199,7 @@ class App:
         self.relay.handle_state_change(state, delta)
         self.display.handle_state_change(state)
         self.mqtt_handler.handle_state_change(state, delta)
-
-    def _normalize_target_temperature(self, value: float) -> float:
-        if value > TARGET_TEMP_MAX:
-            new_target_temp = TARGET_TEMP_MAX
-        elif value < TARGET_TEMP_MIN:
-            new_target_temp = TARGET_TEMP_MIN
-        else:
-            new_target_temp = value
-
-        return new_target_temp
+        self.persistence.handle_state_change(state, delta)
 
     def mqtt_callback(self, topic: bytes, msg: bytes) -> None:
         try:
@@ -222,7 +224,7 @@ class App:
                 print("Non-finite target temp payload:", msg_str)
                 return
 
-            normalized = self._normalize_target_temperature(value)
+            normalized = normalize_target_temperature(value)
             state.set(TARGET_TEMPERATURE_STATE_KEY, normalized)
 
         elif topic_str == mqtt.MODE_SET:
