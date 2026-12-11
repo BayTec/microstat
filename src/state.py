@@ -7,6 +7,8 @@ HUMIDITY_STATE_KEY = const("humidity")
 PRESSURE_STATE_KEY = const("pressure")
 TARGET_TEMPERATURE_STATE_KEY = const("target_temperature")
 MODE_STATE_KEY = const("mode")
+WLAN_CONNECTED_STATE_KEY = const("wlan_connected")
+MQTT_CONNECTED_STATE_KEY = const("mqtt_connected")
 
 class State:
     changed_event: Event
@@ -24,6 +26,8 @@ class State:
             PRESSURE_STATE_KEY: 960.00,
             TARGET_TEMPERATURE_STATE_KEY: 20.0,
             MODE_STATE_KEY: AUTO_MODE,
+            WLAN_CONNECTED_STATE_KEY: False,
+            MQTT_CONNECTED_STATE_KEY: False,
         }
         self._pending = {}
         self._delta = []

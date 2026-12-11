@@ -29,11 +29,13 @@ SENSOR_PRESSURE = f"{ID}/sensor/pressure"
 
 class MQTTHandler:
     client: MQTTClient
+    connection_event: asyncio.Event
     _connected: bool
     _state: State | None
 
     def __init__(self, callback, state: State | None = None) -> None:
         self.callback = callback
+        self.connection_event = asyncio.Event()
         self._connected = False
         self._state = state
 
@@ -51,6 +53,12 @@ class MQTTHandler:
     def connected(self) -> bool:
         return self._connected
 
+    def _set_connected(self, connected: bool) -> None:
+        if self._connected == connected:
+            return
+        self._connected = connected
+        self.connection_event.set()
+
     def set_state(self, state: State) -> None:
         self._state = state
 
@@ -59,12 +67,15 @@ class MQTTHandler:
 
         while True:
             if self.connected():
+                if not WLAN(STA_IF).isconnected():
+                    self._set_connected(False)
+                    continue
                 try:
                     self.client.check_msg()
                     await asyncio.sleep(CHECK_INTERVAL)
                 except Exception as e:
                     print("MQTT check_msg error:", e)
-                    self._connected = False
+                    self._set_connected(False)
             else:
                 await asyncio.sleep(RECONNECT_INTERVAL)
                 self.connect()
@@ -87,14 +98,14 @@ class MQTTHandler:
 
         if not WLAN(STA_IF).isconnected():
             print("Skipping MQTT connect: WLAN not connected.")
-            self._connected = False
+            self._set_connected(False)
             return
 
         try:
             print("connecting to mqtt broker...")
             self.client.connect()
             print("mqtt broker connected.")
-            self._connected = True
+            self._set_connected(True)
 
             self._publish_discovery()
             self.client.subscribe(TARGET_TEMP_SET)
@@ -105,7 +116,7 @@ class MQTTHandler:
             self.publish_full_state()
         except Exception as e:
             print("MQTT connection failed:", e)
-            self._connected = False
+            self._set_connected(False)
 
     def publish(self, topic: str, msg: str, retain: bool = False) -> None:
         if not self._connected:
@@ -115,7 +126,7 @@ class MQTTHandler:
             self.client.publish(topic, msg, retain)
         except Exception as e:
             print("MQTT publish error:", e)
-            self._connected = False
+            self._set_connected(False)
 
     def publish_full_state(self, state: State | None = None) -> None:
         target_state = state if state is not None else self._state

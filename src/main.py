@@ -7,6 +7,8 @@ from state import (
     TEMPERATURE_STATE_KEY,
     PRESSURE_STATE_KEY,
     HUMIDITY_STATE_KEY,
+    WLAN_CONNECTED_STATE_KEY,
+    MQTT_CONNECTED_STATE_KEY,
 )
 from mode import next_mode, AUTO_MODE, HEAT_MODE, OFF_MODE
 from rotary_encoder import RotaryEncoder
@@ -59,6 +61,8 @@ class App:
     _sensor_event_subscribtion: Subscription
     _rotary_event_subscribtion: Subscription
     _button_event_subscribtion: Subscription
+    _wlan_connection_subscribtion: Subscription
+    _mqtt_connection_subscribtion: Subscription
     _state_changed_event_subscribtion: Subscription
 
     def __init__(self) -> None:
@@ -105,9 +109,19 @@ class App:
             self.rotary_encoder.button_event, self._button_event_listener
         )
 
+        self._wlan_connection_subscribtion = subscribe_event(
+            self.wlan_handler.connection_event, self._wlan_connection_listener
+        )
+
+        self._mqtt_connection_subscribtion = subscribe_event(
+            self.mqtt_handler.connection_event, self._mqtt_connection_listener
+        )
+
         self._state_changed_event_subscribtion = subscribe_event(
             self.state.changed_event, self._state_changed_event_listener
         )
+
+        self.display.handle_state_change(self.state)
 
         asyncio.create_task(self.thermostat.run())
         asyncio.create_task(self.wlan_handler.run())
@@ -150,6 +164,18 @@ class App:
         mode = state.get(MODE_STATE_KEY)
         state.begin()
         state.set(MODE_STATE_KEY, next_mode(mode))
+        state.commit()
+
+    def _wlan_connection_listener(self) -> None:
+        state = self.state
+        state.begin()
+        state.set(WLAN_CONNECTED_STATE_KEY, self.wlan_handler.connected())
+        state.commit()
+
+    def _mqtt_connection_listener(self) -> None:
+        state = self.state
+        state.begin()
+        state.set(MQTT_CONNECTED_STATE_KEY, self.mqtt_handler.connected())
         state.commit()
 
     def _state_changed_event_listener(self) -> None:
