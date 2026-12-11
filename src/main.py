@@ -95,7 +95,11 @@ class App:
         # /--- WLAN ---
 
         # --- MQTT ---
-        self.mqtt_handler = mqtt.MQTTHandler(self.mqtt_callback, state=self.state)
+        self.mqtt_handler = mqtt.MQTTHandler(
+            self.mqtt_callback,
+            state=self.state,
+            wlan_handler=self.wlan_handler,
+        )
         # /--- MQTT ---
         pass
 
