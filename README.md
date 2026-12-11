@@ -109,7 +109,9 @@ thermostat/
 │   ├── asyncio_extensions.py # Async utilities
 │   └── lib/
 │       ├── bme280.py        # BME280 sensor driver
-│       └── sh1106.py        # SH1106 display driver
+│       ├── sh1106.py        # SH1106 display driver
+│       └── umqtt/
+│           └── simple.py    # Lightweight MQTT client (micropython-lib)
 ├── template.config.py       # Configuration template
 ├── flash.sh                 # Deployment script
 ├── requirements.txt          # Python dependencies
