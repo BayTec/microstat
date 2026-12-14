@@ -17,7 +17,7 @@ A smart thermostat built with MicroPython for ESP32 (ESP32-C6), featuring temper
 ### Components
 - ESP32 variant (tested on an ESP32-C6-Zero)
 - BME280 temperature/humidity/pressure sensor (`0x76`)
-- SH1106 128×64 I2C OLED display (`0x3c`)
+- SH1106 128×64 I2C OLED display (`0x3c`, optional)
 - Rotary encoder with push button
 - Active-low relay module (for heating control)
 

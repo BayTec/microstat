@@ -199,7 +199,7 @@ def text_scaled(
 
 class Display:
 	i2c: I2C
-	display: SH1106_I2C
+	display: SH1106_I2C | None
 
 	def __init__(self, scl: int, sda: int, i2c: I2C | None = None) -> None:
 		if i2c is None:
@@ -207,11 +207,22 @@ class Display:
 		else:
 			self.i2c = i2c
 
-		self.display = SH1106_I2C(WIDTH, HEIGHT, self.i2c)
+		try:
+			self.display = SH1106_I2C(WIDTH, HEIGHT, self.i2c)
+		except Exception as e:
+			print("OLED display unavailable, running headless:", e)
+			self.display = None
+
+	def available(self) -> bool:
+		return self.display is not None
 
 	def handle_state_change(
 		self, state: State, delta: list | None = None
 	) -> None:
+		display = self.display
+		if display is None:
+			return
+
 		if delta is not None and not any(key in delta for key in _DISPLAYED_KEYS):
 			return
 
@@ -223,37 +234,38 @@ class Display:
 		wlan_connected = bool(state.get(WLAN_CONNECTED_STATE_KEY))
 		mqtt_connected = bool(state.get(MQTT_CONNECTED_STATE_KEY))
 
-		display = self.display
-
-		display.fill(0)
-		display.text(f"{humidity}%" if sensor_healthy else "--.-%", 87, 55)
-		text_scaled(display, f"{target_temperature}°C", 0, 55, scale=1)
-		_draw_mode_indicator(display, mode)
-		_draw_status_indicator(
-			display,
-			wlan_connected,
-			_WIFI_ICON,
-			WIFI_ICON_WIDTH,
-			WIFI_ICON_X,
-			STATUS_ICON_Y,
-		)
-		_draw_status_indicator(
-			display,
-			mqtt_connected,
-			_MQTT_ICON,
-			MQTT_ICON_WIDTH,
-			MQTT_ICON_X,
-			STATUS_ICON_Y,
-		)
-		if sensor_healthy:
-			temp_text = f"{temperature}°C"
-			temp_x = max(0, (WIDTH - _measure_text_width(temp_text, scale=2)) // 2)
-			text_scaled(display, temp_text, temp_x, 23, scale=2)
-		else:
-			err_text = "ERR!"
-			err_x = (WIDTH - _measure_text_width(err_text, scale=2)) // 2
-			text_scaled(display, err_text, err_x, 18, scale=2)
-			hint_text = "CHECK SENSOR"
-			hint_x = (WIDTH - _measure_text_width(hint_text, scale=1)) // 2
-			display.text(hint_text, hint_x, 38)
-		display.show()
+		try:
+			display.fill(0)
+			display.text(f"{humidity}%" if sensor_healthy else "--.-%", 87, 55)
+			text_scaled(display, f"{target_temperature}°C", 0, 55, scale=1)
+			_draw_mode_indicator(display, mode)
+			_draw_status_indicator(
+				display,
+				wlan_connected,
+				_WIFI_ICON,
+				WIFI_ICON_WIDTH,
+				WIFI_ICON_X,
+				STATUS_ICON_Y,
+			)
+			_draw_status_indicator(
+				display,
+				mqtt_connected,
+				_MQTT_ICON,
+				MQTT_ICON_WIDTH,
+				MQTT_ICON_X,
+				STATUS_ICON_Y,
+			)
+			if sensor_healthy:
+				temp_text = f"{temperature}°C"
+				temp_x = max(0, (WIDTH - _measure_text_width(temp_text, scale=2)) // 2)
+				text_scaled(display, temp_text, temp_x, 23, scale=2)
+			else:
+				err_text = "ERR!"
+				err_x = (WIDTH - _measure_text_width(err_text, scale=2)) // 2
+				text_scaled(display, err_text, err_x, 18, scale=2)
+				hint_text = "CHECK SENSOR"
+				hint_x = (WIDTH - _measure_text_width(hint_text, scale=1)) // 2
+				display.text(hint_text, hint_x, 38)
+			display.show()
+		except Exception as e:
+			print("OLED display update error:", e)
