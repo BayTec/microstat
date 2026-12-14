@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logger
 import os
 import time
 from micropython import const
@@ -103,7 +104,7 @@ class StatePersistence:
                 json.dump(data, f)
             os.rename(tmp_path, self._path)
         except Exception as e:
-            print("Failed to persist state:", e)
+            logger.warn("persistence", f"Failed to persist state: {e}")
 
     async def run(self) -> None:
         while True:

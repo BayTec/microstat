@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Microstat Fleet Manager</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --heat: #fb923c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { margin: 0; font-size: 1.4rem; }
+    .sub { color: var(--muted); font-size: 0.9rem; }
+    .btn {
+      background: #334155;
+      color: var(--text);
+      border: 1px solid #475569;
+      padding: 7px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.85rem;
+    }
+    .btn:hover { background: #475569; }
+    .btn.primary { background: #0284c7; border-color: #0369a1; }
+    .btn.primary:hover { background: #0369a1; }
+    .btn.warn { background: #b45309; border-color: #92400e; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .badge {
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      background: #334155;
+    }
+    .badge.online { background: rgba(34, 197, 94, 0.2); color: #4ade80; }
+    .badge.offline { background: rgba(239, 68, 68, 0.2); color: #f87171; }
+    .badge.heating { background: rgba(251, 146, 60, 0.22); color: var(--heat); }
+    .badge.err { background: rgba(239, 68, 68, 0.25); color: #fca5a5; }
+    .metrics { display: flex; gap: 18px; align-items: baseline; }
+    .temp-big { font-size: 2rem; font-weight: 700; }
+    .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    select, input {
+      background: #0f172a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 0.85rem;
+    }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .log-box {
+      background: #020617;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px;
+      max-height: 360px;
+      overflow-y: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.8rem;
+      line-height: 1.45;
+    }
+    .log-line { white-space: pre-wrap; word-break: break-word; }
+    .lvl-WARN { color: var(--warn); }
+    .lvl-ERROR { color: #f87171; }
+    .lvl-DEBUG { color: var(--muted); }
+    dialog {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px;
+      width: min(520px, 94vw);
+    }
+    dialog::backdrop { background: rgba(2, 6, 23, 0.72); }
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px 14px;
+      margin: 14px 0;
+    }
+    .form-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; color: var(--muted); }
+    .form-grid label.check { flex-direction: row; align-items: center; color: var(--text); grid-column: span 2; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Microstat Fleet Manager</h1>
+      <div class="sub">Bundle Version: <strong id="latestVersion">-</strong></div>
+    </div>
+    <div class="controls">
+      <button class="btn primary" onclick="otaAll()">Update All Online</button>
+      <button class="btn" onclick="refresh()">Refresh</button>
+    </div>
+  </header>
+
+  <section id="devicesGrid" class="grid"></section>
+
+  <section class="panel">
+    <div class="row" style="margin-bottom: 10px;">
+      <h2 style="margin: 0; font-size: 1.05rem;">Persistent Logs</h2>
+      <div class="controls">
+        <select id="logDeviceFilter" onchange="loadLogs()">
+          <option value="">All devices</option>
+        </select>
+        <select id="logLevelFilter" onchange="loadLogs()">
+          <option value="">All levels</option>
+          <option value="INFO">INFO</option>
+          <option value="WARN">WARN</option>
+          <option value="ERROR">ERROR</option>
+          <option value="DEBUG">DEBUG</option>
+        </select>
+        <button class="btn" onclick="fetchSelectedLogs()">Pull Device Buffer</button>
+      </div>
+    </div>
+    <div id="logBox" class="log-box"></div>
+  </section>
+
+  <dialog id="configDialog">
+    <form method="dialog" onsubmit="saveConfig(event)">
+      <h3 style="margin: 0 0 6px;">Configure <span id="cfgTitle"></span></h3>
+      <div class="sub">Changing ID, WiFi, MQTT, or Display/Rotary triggers a reboot (with 60s network rollback).</div>
+      <div class="form-grid">
+        <label>Device ID <input id="cfg_id" required /></label>
+        <label>WiFi SSID <input id="cfg_wlan_ssid" /></label>
+        <label>WiFi Password (blank = keep) <input id="cfg_wlan_password" type="password" /></label>
+        <label>MQTT Broker <input id="cfg_mqtt_broker" /></label>
+        <label>MQTT User <input id="cfg_mqtt_user" /></label>
+        <label>MQTT Password (blank = keep) <input id="cfg_mqtt_password" type="password" /></label>
+        <label>Hysteresis (°C) <input id="cfg_threshold" type="number" step="0.1" min="0.1" max="2.0" /></label>
+        <label>Min Switch (ms) <input id="cfg_min_switch_interval_ms" type="number" step="1000" min="5000" max="600000" /></label>
+        <label>Heat Max Temp (°C) <input id="cfg_heat_mode_max_temp" type="number" step="0.5" min="10" max="35" /></label>
+        <label class="check"><input id="cfg_enable_display" type="checkbox" /> Enable OLED Display</label>
+        <label class="check"><input id="cfg_enable_rotary_encoder" type="checkbox" /> Enable Rotary Encoder</label>
+        <label class="check"><input id="cfg_log_to_mqtt" type="checkbox" /> Stream Logs over MQTT</label>
+      </div>
+      <div class="row" style="justify-content: flex-end;">
+        <button type="button" class="btn" onclick="document.getElementById('configDialog').close()">Cancel</button>
+        <button type="submit" class="btn primary">Save &amp; Apply</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script>
+    let cachedDevices = [];
+    let editingDeviceId = null;
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+      }[c]));
+    }
+
+    async function loadDevices() {
+      const res = await fetch("/api/devices");
+      const data = await res.json();
+      document.getElementById("latestVersion").textContent = data.latest_version || "-";
+      cachedDevices = data.devices || [];
+
+      const sel = document.getElementById("logDeviceFilter");
+      const prev = sel.value;
+      sel.innerHTML = `<option value="">All devices</option>` +
+        cachedDevices.map(d => `<option value="${esc(d.device_id)}">${esc(d.device_id)}</option>`).join("");
+      sel.value = prev;
+
+      const grid = document.getElementById("devicesGrid");
+      if (!cachedDevices.length) {
+        grid.innerHTML = `<div class="panel sub">No thermostats seen on MQTT yet.</div>`;
+        return;
+      }
+
+      grid.innerHTML = cachedDevices.map(d => {
+        const statusCls = d.status === "online" ? "online" : "offline";
+        const actionCls = d.action === "heating" ? "heating" : "";
+        const errBadge = d.sensor_error === "ON" ? `<span class="badge err">SENSOR ERR</span>` : "";
+        return `
+          <div class="card">
+            <div class="row">
+              <div>
+                <strong>${esc(d.device_id)}</strong>
+                <div class="sub">${esc(d.mac || "MAC unknown")} · v${esc(d.app_version || "?")} · ${d.rssi ?? "?"} dBm</div>
+              </div>
+              <div class="controls">
+                ${errBadge}
+                <span class="badge ${actionCls}">${esc(d.action || "-")}</span>
+                <span class="badge ${statusCls}">${esc(d.status || "unknown")}</span>
+              </div>
+            </div>
+            <div class="metrics">
+              <div class="temp-big">${d.temperature ?? "--"}°C</div>
+              <div class="sub">Target: ${d.target_temperature ?? "--"}°C · ${d.humidity ?? "--"}% · ${d.pressure ?? "--"} hPa</div>
+            </div>
+            <div class="controls">
+              <select id="mode_${esc(d.device_id)}">
+                <option value="auto" ${d.mode === "auto" ? "selected" : ""}>auto</option>
+                <option value="heat" ${d.mode === "heat" ? "selected" : ""}>heat</option>
+                <option value="off" ${d.mode === "off" ? "selected" : ""}>off</option>
+              </select>
+              <input id="tgt_${esc(d.device_id)}" type="number" step="0.5" min="7" max="25" style="width:74px" value="${d.target_temperature ?? 20}" />
+              <button class="btn" onclick="sendControl('${esc(d.device_id)}')">Set</button>
+            </div>
+            <div class="row">
+              <div class="sub">OTA: ${esc(d.ota_state || "idle")}</div>
+              <div class="controls">
+                <button class="btn" onclick="openConfig('${esc(d.device_id)}')">Config</button>
+                <button class="btn" onclick="selectLogs('${esc(d.device_id)}')">Logs</button>
+                <button class="btn primary" onclick="otaDevice('${esc(d.device_id)}')">OTA</button>
+                <button class="btn warn" onclick="rebootDevice('${esc(d.device_id)}')">Reboot</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function loadLogs() {
+      const dev = document.getElementById("logDeviceFilter").value;
+      const lvl = document.getElementById("logLevelFilter").value;
+      const qs = new URLSearchParams({ limit: "200" });
+      if (dev) qs.set("device_id", dev);
+      if (lvl) qs.set("level", lvl);
+      const res = await fetch(`/api/logs?${qs}`);
+      const data = await res.json();
+      const box = document.getElementById("logBox");
+      box.innerHTML = (data.logs || []).map(l => {
+        const ts = new Date(l.received_at * 1000).toLocaleTimeString();
+        return `<div class="log-line lvl-${esc(l.lvl)}">[${ts}] [${esc(l.device_id)}] ${esc(l.lvl)} [${esc(l.src)}] ${esc(l.msg)}</div>`;
+      }).join("");
+    }
+
+    async function sendControl(id) {
+      const mode = document.getElementById(`mode_${id}`).value;
+      const target_temperature = parseFloat(document.getElementById(`tgt_${id}`).value);
+      await fetch(`/api/devices/${encodeURIComponent(id)}/control`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode, target_temperature }),
+      });
+      setTimeout(loadDevices, 600);
+    }
+
+    function selectLogs(id) {
+      document.getElementById("logDeviceFilter").value = id;
+      loadLogs();
+    }
+
+    async function fetchSelectedLogs() {
+      const id = document.getElementById("logDeviceFilter").value;
+      if (!id) return alert("Select a device first");
+      await fetch(`/api/devices/${encodeURIComponent(id)}/logs/fetch`, { method: "POST" });
+      setTimeout(loadLogs, 800);
+    }
+
+    async function otaDevice(id) {
+      if (!confirm(`Trigger OTA update on ${id}?`)) return;
+      await fetch(`/api/devices/${encodeURIComponent(id)}/ota`, { method: "POST" });
+      setTimeout(loadDevices, 800);
+    }
+
+    async function otaAll() {
+      if (!confirm("Trigger OTA update on all online thermostats?")) return;
+      await fetch("/api/ota/all", { method: "POST" });
+      setTimeout(loadDevices, 800);
+    }
+
+    async function rebootDevice(id) {
+      if (!confirm(`Reboot ${id}?`)) return;
+      await fetch(`/api/devices/${encodeURIComponent(id)}/reboot`, { method: "POST" });
+    }
+
+    function openConfig(id) {
+      const dev = cachedDevices.find(d => d.device_id === id);
+      const c = (dev && dev.config) || {};
+      editingDeviceId = id;
+      document.getElementById("cfgTitle").textContent = id;
+      document.getElementById("cfg_id").value = c.id || id;
+      document.getElementById("cfg_wlan_ssid").value = c.wlan_ssid || "";
+      document.getElementById("cfg_wlan_password").value = "";
+      document.getElementById("cfg_mqtt_broker").value = c.mqtt_broker || "";
+      document.getElementById("cfg_mqtt_user").value = c.mqtt_user || "";
+      document.getElementById("cfg_mqtt_password").value = "";
+      document.getElementById("cfg_threshold").value = c.threshold ?? 0.4;
+      document.getElementById("cfg_min_switch_interval_ms").value = c.min_switch_interval_ms ?? 60000;
+      document.getElementById("cfg_heat_mode_max_temp").value = c.heat_mode_max_temp ?? 25.0;
+      document.getElementById("cfg_enable_display").checked = c.enable_display ?? true;
+      document.getElementById("cfg_enable_rotary_encoder").checked = c.enable_rotary_encoder ?? true;
+      document.getElementById("cfg_log_to_mqtt").checked = c.log_to_mqtt ?? true;
+      document.getElementById("configDialog").showModal();
+    }
+
+    async function saveConfig(e) {
+      e.preventDefault();
+      if (!editingDeviceId) return;
+      const patch = {
+        id: document.getElementById("cfg_id").value.trim(),
+        wlan_ssid: document.getElementById("cfg_wlan_ssid").value,
+        mqtt_broker: document.getElementById("cfg_mqtt_broker").value.trim(),
+        mqtt_user: document.getElementById("cfg_mqtt_user").value,
+        threshold: parseFloat(document.getElementById("cfg_threshold").value),
+        min_switch_interval_ms: parseInt(document.getElementById("cfg_min_switch_interval_ms").value, 10),
+        heat_mode_max_temp: parseFloat(document.getElementById("cfg_heat_mode_max_temp").value),
+        enable_display: document.getElementById("cfg_enable_display").checked,
+        enable_rotary_encoder: document.getElementById("cfg_enable_rotary_encoder").checked,
+        log_to_mqtt: document.getElementById("cfg_log_to_mqtt").checked,
+      };
+      const wifiPw = document.getElementById("cfg_wlan_password").value;
+      if (wifiPw) patch.wlan_password = wifiPw;
+      const mqttPw = document.getElementById("cfg_mqtt_password").value;
+      if (mqttPw) patch.mqtt_password = mqttPw;
+
+      await fetch(`/api/devices/${encodeURIComponent(editingDeviceId)}/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      document.getElementById("configDialog").close();
+      setTimeout(refresh, 1000);
+    }
+
+    async function refresh() {
+      await Promise.all([loadDevices(), loadLogs()]);
+    }
+
+    refresh();
+    setInterval(refresh, 5000);
+  </script>
+</body>
+</html>

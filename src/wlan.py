@@ -1,7 +1,8 @@
 import time
 import asyncio
+import logger
 import network
-from config import ID, WLAN_SSID, WLAN_PASSWORD
+from app_config import load_config
 from micropython import const
 from network import WLAN, STA_IF
 
@@ -15,13 +16,27 @@ MAX_RECONNECT_INTERVAL = const(30)  # max. Reconnect-Intervall
 class WLANhandler:
     wlan: WLAN
     connection_event: asyncio.Event
+    _ssid: str
+    _password: str
     _connecting: bool
     _last_connected: bool
     _last_link_info: object
     _link_generation: int
 
-    def __init__(self) -> None:
-        self._set_hostname(ID)
+    def __init__(
+        self,
+        device_id: str | None = None,
+        ssid: str | None = None,
+        password: str | None = None,
+    ) -> None:
+        cfg = None
+        if device_id is None or ssid is None or password is None:
+            cfg = load_config()
+        resolved_id = device_id if device_id is not None else cfg["id"]
+        self._ssid = ssid if ssid is not None else cfg["wlan_ssid"]
+        self._password = password if password is not None else cfg["wlan_password"]
+
+        self._set_hostname(resolved_id)
         self.wlan = WLAN(STA_IF)
         self.wlan.active(True)
         self._disable_power_save()
@@ -41,7 +56,7 @@ class WLANhandler:
             else:
                 WLAN(STA_IF).config(dhcp_hostname=hostname)
         except Exception as e:
-            print("Could not set WLAN hostname:", e)
+            logger.warn("wlan", f"Could not set WLAN hostname: {e}")
 
     def _disable_power_save(self) -> None:
         """Disable WiFi modem sleep to prevent missed beacons/packets after roaming."""
@@ -49,10 +64,27 @@ class WLANhandler:
             if hasattr(WLAN, "PM_NONE"):
                 self.wlan.config(pm=WLAN.PM_NONE)
         except Exception as e:
-            print("Could not set WLAN power mode:", e)
+            logger.warn("wlan", f"Could not set WLAN power mode: {e}")
 
     def connected(self) -> bool:
         return self.wlan.isconnected()
+
+    def mac_address(self) -> str:
+        try:
+            raw = self.wlan.config("mac")
+            if isinstance(raw, (bytes, bytearray)):
+                return ":".join(f"{b:02x}" for b in raw)
+        except Exception:
+            pass
+        return ""
+
+    def rssi(self) -> int | None:
+        if not self.connected():
+            return None
+        try:
+            return int(self.wlan.status("rssi"))
+        except Exception:
+            return None
 
     def link_generation(self) -> int:
         """Monotonic counter incremented whenever WiFi connects or changes IP."""
@@ -83,12 +115,20 @@ class WLANhandler:
             not self._last_connected or link_info != self._last_link_info
         ):
             self._link_generation += 1
+            if self._last_connected:
+                logger.info(
+                    "wlan",
+                    f"Link changed (addr={link_info[0]}, ch={link_info[1]})",
+                )
 
         changed = is_connected != self._last_connected
         self._last_connected = is_connected
         self._last_link_info = link_info
 
         if changed:
+            logger.info(
+                "wlan", "WLAN connected" if is_connected else "WLAN disconnected"
+            )
             self.connection_event.set()
 
     async def run(self) -> None:
@@ -109,7 +149,7 @@ class WLANhandler:
             disconnected_seconds += STATUS_CHECK_INTERVAL
             if disconnected_seconds >= backoff:
                 disconnected_seconds = 0
-                print("attempting wlan reconnect...")
+                logger.info("wlan", "Attempting WLAN reconnect...")
                 await self.connect()
                 if self.connected():
                     backoff = MIN_RECONNECT_INTERVAL
@@ -128,17 +168,17 @@ class WLANhandler:
                 stat_connecting is not None and self.wlan.status() == stat_connecting
             )
             if not already_connecting:
-                print("connecting to wlan...")
+                logger.info("wlan", "Connecting to WLAN...")
                 try:
                     self.wlan.disconnect()
                 except Exception:
                     pass
-                self.wlan.connect(WLAN_SSID, WLAN_PASSWORD)
+                self.wlan.connect(self._ssid, self._password)
 
             start_ms = time.ticks_ms()
             while not self.connected():
                 if time.ticks_diff(time.ticks_ms(), start_ms) >= CONNECT_TIMEOUT_MS:
-                    print("timeout trying to connect to wlan.")
+                    logger.warn("wlan", "Timeout trying to connect to WLAN")
                     try:
                         self.wlan.disconnect()
                     except Exception:
@@ -147,9 +187,9 @@ class WLANhandler:
                 await asyncio.sleep_ms(POLL_INTERVAL_MS)
 
             if self.connected():
-                print("connected to wlan with:", self._current_addr())
+                logger.info("wlan", f"Connected to WLAN: {self._current_addr()}")
         except Exception as e:
-            print("WLAN connect error:", e)
+            logger.error("wlan", f"WLAN connect error: {e}")
         finally:
             self._connecting = False
             self._update_connection_state()

@@ -1,4 +1,5 @@
 import asyncio
+import logger
 from lib.bme280 import BME280
 from machine import Pin, I2C
 from micropython import const
@@ -7,6 +8,9 @@ READ_INTERVAL = const(5)  # seconds
 FREQUENCY = const(100000)
 WINDOW_SIZE = const(10)  # 10 * 5s = 50s gleitendes Fenster
 MAX_CONSECUTIVE_ERRORS = const(12)  # 12 * 5s = 60s until sensor fault fail-safe
+ERROR_LOG_REPEAT_INTERVAL = const(60)  # log every 60th repeated failure (~5 min)
+BME280_PRIMARY_ADDR = const(0x76)
+BME280_ALT_ADDR = const(0x77)
 
 
 class Thermostat:
@@ -18,6 +22,7 @@ class Thermostat:
 
 	_i2c: I2C
 	_sensor: BME280 | None
+	_address: int
 	_temp_samples: list[float]
 	_hum_samples: list[float]
 	_pres_samples: list[float]
@@ -35,19 +40,42 @@ class Thermostat:
 		self._hum_samples = []
 		self._pres_samples = []
 		self._consecutive_errors = 0
+		self._address = BME280_PRIMARY_ADDR
 
 		if i2c is None:
 			i2c = I2C(0, scl=Pin(scl), sda=Pin(sda), freq=FREQUENCY)
 		self._i2c = i2c
 		try:
-			self._sensor = BME280(i2c=i2c)
+			self._sensor = self._init_sensor()
 		except Exception as e:
-			print("BME280 init error:", e)
+			logger.warn("thermostat", f"BME280 init error: {e}")
 			self._sensor = None
+
+	def _scan_i2c_addrs(self) -> list[int]:
+		try:
+			return self._i2c.scan()
+		except Exception:
+			return []
+
+	def _init_sensor(self) -> BME280:
+		found = self._scan_i2c_addrs()
+		addr = BME280_PRIMARY_ADDR
+		if BME280_PRIMARY_ADDR not in found and BME280_ALT_ADDR in found:
+			addr = BME280_ALT_ADDR
+			logger.info("thermostat", "BME280 detected at alternate address 0x77")
+		try:
+			sensor = BME280(address=addr, i2c=self._i2c)
+			self._address = addr
+			logger.info("thermostat", f"BME280 ready at {hex(addr)}")
+			return sensor
+		except Exception:
+			addrs_hex = [hex(a) for a in found]
+			logger.warn("thermostat", f"BME280 init failed (I2C scan: {addrs_hex})")
+			raise
 
 	def _ensure_sensor(self) -> BME280:
 		if self._sensor is None:
-			self._sensor = BME280(i2c=self._i2c)
+			self._sensor = self._init_sensor()
 		return self._sensor
 
 	@staticmethod
@@ -72,15 +100,36 @@ class Thermostat:
 				self.humidity = round(avg_hum, 1)
 				self.pressure = round(avg_pres, 1)
 
+				was_unhealthy = not self.sensor_healthy
 				self._consecutive_errors = 0
 				self.sensor_healthy = True
+				if was_unhealthy:
+					logger.info(
+						"thermostat",
+						f"BME280 recovered (temp={self.temperature}C)",
+					)
 				self.sensor_event.set()
 			except Exception as e:
 				self._consecutive_errors += 1
 				self._sensor = None
-				print("BME280 read error:", e)
-				if self._consecutive_errors >= MAX_CONSECUTIVE_ERRORS and self.sensor_healthy:
+				if (
+					self._consecutive_errors == 1
+					or self._consecutive_errors == MAX_CONSECUTIVE_ERRORS
+					or self._consecutive_errors % ERROR_LOG_REPEAT_INTERVAL == 0
+				):
+					logger.warn(
+						"thermostat",
+						f"BME280 read error #{self._consecutive_errors}: {e}",
+					)
+				if (
+					self._consecutive_errors >= MAX_CONSECUTIVE_ERRORS
+					and self.sensor_healthy
+				):
 					self.sensor_healthy = False
+					logger.error(
+						"thermostat",
+						"BME280 marked unhealthy after 60s of failures; forcing relay OFF",
+					)
 					self.sensor_event.set()
 
 			await asyncio.sleep(READ_INTERVAL)

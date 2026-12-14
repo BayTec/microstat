@@ -1,0 +1,21 @@
+services:
+  microstat-manager:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    container_name: microstat-manager
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    env_file:
+      - .env
+    environment:
+      MQTT_HOST: "${MQTT_HOST}"
+      MQTT_PORT: "${MQTT_PORT:-1883}"
+      MQTT_USER: "${MQTT_USER:-}"
+      MQTT_PASSWORD: "${MQTT_PASSWORD:-}"
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-}"
+    volumes:
+      - ./data:/data
+      # Mount live ../src so pulling git changes updates the served OTA bundle immediately
+      - ../src:/app/src_bundle:ro

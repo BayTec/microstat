@@ -1,2 +1,4 @@
 src/config.py
 src/files/*
+server/data/*
+server/.env

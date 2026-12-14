@@ -1,10 +1,14 @@
 import json
 import os
-from config import ID
+from app_config import load_config
+from version import APP_VERSION
 
 DISCOVERY_DIR = "files"
 DISCOVERY_FILE = f"{DISCOVERY_DIR}/discovery.json"
-SCHEMA_VERSION = 2
+OTA_PENDING_FILE = f"{DISCOVERY_DIR}/ota_pending.json"
+OTA_BACKUP_DIR = "ota_backup"
+SCHEMA_VERSION = 3
+MAX_OTA_BOOT_ATTEMPTS = 2
 
 
 def file_exists(path: str) -> bool:
@@ -20,6 +24,67 @@ def ensure_dir(path: str) -> None:
 		os.mkdir(path)
 
 
+def _ensure_parent_dirs(path: str) -> None:
+	parts = path.split("/")[:-1]
+	curr = ""
+	for part in parts:
+		if not part:
+			continue
+		curr = part if not curr else f"{curr}/{part}"
+		ensure_dir(curr)
+
+
+def _rmtree(path: str) -> None:
+	if not file_exists(path):
+		return
+	try:
+		entries = os.listdir(path)
+	except OSError:
+		try:
+			os.remove(path)
+		except OSError:
+			pass
+		return
+	for name in entries:
+		_rmtree(f"{path}/{name}")
+	try:
+		os.rmdir(path)
+	except OSError:
+		pass
+
+
+def check_ota_boot_rollback() -> None:
+	"""Restore backed-up app files if a pending OTA failed to boot cleanly."""
+	if not file_exists(OTA_PENDING_FILE):
+		return
+	try:
+		with open(OTA_PENDING_FILE, "r") as f:
+			pending = json.load(f)
+		attempts = int(pending.get("attempts", 0)) + 1
+		if attempts <= MAX_OTA_BOOT_ATTEMPTS:
+			pending["attempts"] = attempts
+			with open(OTA_PENDING_FILE, "w") as f:
+				json.dump(pending, f)
+			return
+
+		print("OTA boot rollback triggered after failed boots")
+		backed_up = set(pending.get("backed_up", []))
+		for rel_path in pending.get("files", []):
+			backup_path = f"{OTA_BACKUP_DIR}/{rel_path}"
+			if rel_path in backed_up and file_exists(backup_path):
+				_ensure_parent_dirs(rel_path)
+				os.rename(backup_path, rel_path)
+			elif file_exists(rel_path) and rel_path not in backed_up:
+				try:
+					os.remove(rel_path)
+				except OSError:
+					pass
+		os.remove(OTA_PENDING_FILE)
+		_rmtree(OTA_BACKUP_DIR)
+	except Exception as e:
+		print("OTA boot rollback check error:", e)
+
+
 def generate_discovery_config(device_id: str) -> dict:
 	return {
 		"_meta": {
@@ -31,10 +96,11 @@ def generate_discovery_config(device_id: str) -> dict:
 			"name": f"Room Thermostat {device_id}",
 			"model": "Microstat-v1",
 			"manufacturer": "MicroFlexi",
+			"sw_version": APP_VERSION,
 		},
 		"origin": {
 			"name": "Microstat",
-			"sw_version": "1.0",
+			"sw_version": APP_VERSION,
 		},
 		"availability": {
 			"topic": f"{device_id}/status",
@@ -83,6 +149,58 @@ def generate_discovery_config(device_id: str) -> dict:
 				"payload_on": "ON",
 				"payload_off": "OFF",
 			},
+			"rssi": {
+				"platform": "sensor",
+				"name": "WiFi RSSI",
+				"unique_id": f"{device_id}_rssi",
+				"state_topic": f"{device_id}/system/rssi",
+				"device_class": "signal_strength",
+				"unit_of_measurement": "dBm",
+				"entity_category": "diagnostic",
+			},
+			"app_version": {
+				"platform": "sensor",
+				"name": "Firmware Version",
+				"unique_id": f"{device_id}_version",
+				"state_topic": f"{device_id}/system/version",
+				"entity_category": "diagnostic",
+			},
+			"ota_state": {
+				"platform": "sensor",
+				"name": "OTA Status",
+				"unique_id": f"{device_id}_ota_state",
+				"state_topic": f"{device_id}/ota/state",
+				"entity_category": "diagnostic",
+			},
+			"reboot": {
+				"platform": "button",
+				"name": "Reboot",
+				"unique_id": f"{device_id}_reboot",
+				"command_topic": f"{device_id}/system/reboot",
+				"payload_press": "PRESS",
+				"device_class": "restart",
+				"entity_category": "config",
+			},
+			"enable_display": {
+				"platform": "switch",
+				"name": "OLED Display",
+				"unique_id": f"{device_id}_enable_display",
+				"state_topic": f"{device_id}/config/enable_display/state",
+				"command_topic": f"{device_id}/config/enable_display/set",
+				"payload_on": "ON",
+				"payload_off": "OFF",
+				"entity_category": "config",
+			},
+			"enable_rotary": {
+				"platform": "switch",
+				"name": "Rotary Encoder",
+				"unique_id": f"{device_id}_enable_rotary",
+				"state_topic": f"{device_id}/config/enable_rotary_encoder/state",
+				"command_topic": f"{device_id}/config/enable_rotary_encoder/set",
+				"payload_on": "ON",
+				"payload_off": "OFF",
+				"entity_category": "config",
+			},
 		},
 	}
 
@@ -102,6 +220,8 @@ def should_regenerate(path: str, current_device_id: str) -> bool:
 
 # ---- Boot logic ----
 
+check_ota_boot_rollback()
+ID = load_config()["id"]
 ensure_dir(DISCOVERY_DIR)
 
 if not file_exists(DISCOVERY_FILE) or should_regenerate(DISCOVERY_FILE, ID):

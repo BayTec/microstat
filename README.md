@@ -9,7 +9,7 @@ A smart thermostat built with MicroPython for ESP32 (ESP32-C6), featuring temper
 - **User Interface**: SH1106 128×64 OLED display with mode icons, `°C` formatting, subtle WiFi/MQTT status indicators, and rotary encoder + button control
 - **Connectivity**: Roaming-resilient WiFi (`PM_NONE`) and MQTT integration with Home Assistant device auto-discovery and LWT availability
 - **Operating Modes**: Three thermostat modes (`auto`, `heat`, `off`)
-- **Persistent Settings**: Mode and target temperature are debounced and atomically persisted in `files/state.json` across reboots and power loss
+- **Persistent Settings & Config**: Mode, target temperature (`files/state.json`), and unified device/network configuration (`files/config.json`) persist across reboots, power loss, and updates with automatic rollback protection
 - **Watchdog Protection**: 60 s hardware watchdog (`WDT`) in the main loop
 
 ## Hardware Requirements
@@ -34,7 +34,19 @@ A smart thermostat built with MicroPython for ESP32 (ESP32-C6), featuring temper
 
 ## Software Requirements
 
-### Development Environment
+### Fleet Management Web App (Docker)
+
+To monitor logs across reboots, edit device/WiFi/MQTT/peripheral config remotely, reboot, and push OTA updates to all thermostats from one web UI:
+
+1. Copy `server/.env.template` to `server/.env` and set your MQTT broker host/credentials (`MQTT_HOST`, `MQTT_USER`, `MQTT_PASSWORD`, `PORT`, and optional `PUBLIC_BASE_URL` for LAN OTA downloads).
+2. Start the container:
+   ```bash
+   cd server
+   docker compose up -d --build
+   ```
+3. Open `http://<your-server-ip>:8080` in your browser.
+
+## Development Environment
 - Python 3.14+
 - MicroPython 1.29+ firmware on ESP32 (`ESP32_GENERIC_C6` for ESP32-C6)
 - `mpremote` tool for deployment (and `esptool` if flashing MicroPython firmware)
@@ -80,6 +92,9 @@ WLAN_PASSWORD = const("your_wifi_password")
 MQTT_BROKER = const("your_homeassistant_host")
 MQTT_USER = const("your_mqtt_user")
 MQTT_PASSWORD = const("your_mqtt_password")
+
+ENABLE_DISPLAY = const(True)
+ENABLE_ROTARY_ENCODER = const(True)
 ```
 
 ### 3. Flash to ESP32
@@ -100,14 +115,18 @@ microstat/
 ├── src/
 │   ├── __init__.py
 │   ├── main.py                 # Main application entry point & WDT loop
-│   ├── config.py               # Device configuration (WLAN, MQTT credentials)
-│   ├── boot.py                 # Home Assistant MQTT discovery generator
+│   ├── version.py              # Firmware/app semantic version
+│   ├── config.py               # Bootstrap device configuration (WLAN, MQTT)
+│   ├── boot.py                 # OTA boot rollback & HA MQTT discovery generator
+│   ├── ota.py                  # HTTP/SHA-256 app-level OTA updater
 │   ├── thermostat.py           # BME280 sensor polling & moving average
 │   ├── display.py              # SH1106 OLED UI & status/mode icons
 │   ├── rotary_encoder.py       # Rotary encoder & button IRQ handling
 │   ├── relay.py                # Active-low relay control logic
 │   ├── state.py                # Application state store & temperature limits
+│   ├── app_config.py           # Persistent JSON config & rollback guard
 │   ├── persistence.py          # Atomic, debounced flash persistence
+│   ├── logger.py               # In-memory ring-buffer & MQTT logger
 │   ├── mode.py                 # Thermostat operating modes
 │   ├── wlan.py                 # WiFi connection & roaming handling
 │   ├── mqtt.py                 # MQTT client, keepalive, & topics
@@ -122,6 +141,16 @@ microstat/
 ├── template.config.py          # Configuration template
 ├── flash.sh                    # Deployment script
 ├── requirements.txt            # Python dependencies
+├── server/                     # Central Docker fleet management web app
+│   ├── Dockerfile
+│   ├── docker-compose.yml
+│   ├── .env.template           # Environment template (copy to server/.env)
+│   ├── requirements.txt
+│   └── app/
+│       ├── main.py             # FastAPI backend, MQTT bridge, & OTA server
+│       ├── db.py               # SQLite device & persistent log store
+│       ├── ota_builder.py      # SHA-256 OTA manifest & file bundler
+│       └── static/index.html   # Fleet dashboard UI
 └── README.md                   # This file
 ```
 
@@ -149,6 +178,19 @@ microstat/
 - `<id>/sensor/humidity`: Current humidity (%)
 - `<id>/sensor/pressure`: Current pressure (hPa)
 - `<id>/sensor/error`: BME280 sensor fault diagnostic (`ON` / `OFF`)
+- `<id>/log`: Live JSON log stream (`{"t", "lvl", "src", "msg"}`)
+- `<id>/logs/get`: Request buffered log history dump
+- `<id>/logs/response`: Full JSON log ring buffer response (`{"count", "entries"}`)
+- `<id>/config/get`: Request current sanitized device config & MAC
+- `<id>/config/set`: Update config JSON (`id`, `wlan_*`, `mqtt_*`, `enable_display`, `enable_rotary_encoder`, `threshold`, `min_switch_interval_ms`, `heat_mode_max_temp`, `log_to_mqtt`)
+- `<id>/config/state`: Current sanitized configuration & device MAC (`retained`)
+- `<id>/config/enable_display/set` & `/state`: Toggle OLED display (`ON` / `OFF`)
+- `<id>/config/enable_rotary_encoder/set` & `/state`: Toggle rotary encoder (`ON` / `OFF`)
+- `<id>/system/reboot`: Trigger remote reboot (`PRESS`)
+- `<id>/system/rssi`: WiFi signal strength (`dBm`)
+- `<id>/system/version`: Current `APP_VERSION` (`retained`)
+- `<id>/ota/set`: Trigger OTA update (`{"version", "manifest_url"}`)
+- `<id>/ota/state`: Current OTA progress/status (`idle`, `downloading`, `verifying`, `applying`, `rebooting`, `error`)
 
 ### Operating Modes
 The thermostat supports three modes controlled via the button or MQTT:
@@ -165,6 +207,18 @@ The thermostat supports three modes controlled via the button or MQTT:
 
 ### Control Logic
 In `auto` mode, the thermostat compares the moving-average current temperature with the target temperature using a `±0.4` °C hysteresis threshold (turns on at `<= target - 0.4` °C, turns off at `>= target + 0.4` °C). Relay switches are rate-limited to at least `60` seconds between transitions to protect heating hardware.
+
+## Fleet Management Web App (Docker)
+
+To monitor logs across reboots, edit device/WiFi/MQTT/peripheral config remotely, reboot, and push OTA updates to all thermostats from one web UI:
+
+1. Copy `server/.env.template` to `server/.env` and set your MQTT broker host/credentials (`MQTT_HOST`, `MQTT_USER`, `MQTT_PASSWORD`, `PORT`, and optional `PUBLIC_BASE_URL` for LAN OTA downloads).
+2. Start the container:
+   ```bash
+   cd server
+   docker compose up -d --build
+   ```
+3. Open `http://<your-server-ip>:8080` in your browser.
 
 ## Development
 

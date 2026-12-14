@@ -1,7 +1,8 @@
 import asyncio
 import json
+import logger
 import time
-from config import ID, MQTT_BROKER, MQTT_PASSWORD, MQTT_USER
+from app_config import load_config, public_config_view
 from micropython import const
 from mode import OFF_MODE
 from state import (
@@ -16,34 +17,32 @@ from state import (
 )
 from umqtt.simple import MQTTClient
 from network import STA_IF, WLAN
+from version import APP_VERSION
 
 CHECK_INTERVAL = const(1)  # seconds
 MIN_RECONNECT_INTERVAL = const(2)  # seconds
 MAX_RECONNECT_INTERVAL = const(30)  # seconds
 KEEPALIVE_S = const(60)  # seconds
 PING_INTERVAL_MS = const(25_000)  # send MQTT PINGREQ well before keepalive expires
+RSSI_INTERVAL_MS = const(30_000)  # seconds between RSSI diagnostic checks
 SOCKET_TIMEOUT_S = const(5)  # seconds
-
-DISCOVER = f"homeassistant/device/{ID}/config"
-STATUS = f"{ID}/status"
-TARGET_TEMP_STATE = f"{ID}/target_temp/state"
-TARGET_TEMP_SET = f"{ID}/target_temp/set"
-MODE_STATE = f"{ID}/mode/state"
-MODE_SET = f"{ID}/mode/set"
-ACTION_STATE = f"{ID}/action"
-SENSOR_TEMPERATURE = f"{ID}/sensor/temperature"
-SENSOR_HUMIDITY = f"{ID}/sensor/humidity"
-SENSOR_PRESSURE = f"{ID}/sensor/pressure"
-SENSOR_ERROR = f"{ID}/sensor/error"
 
 
 class MQTTHandler:
     client: MQTTClient
     connection_event: asyncio.Event
+    _cfg: dict
+    _id: str
+    _broker: str
+    _user: str
+    _password: str
+    _log_to_mqtt: bool
     _connected: bool
     _state: State | None
     _wlan_handler: object
     _last_tx_ms: int
+    _last_rssi_ms: int
+    _last_rssi_val: int | None
     _connected_link_generation: int
     _discovery_published: bool
 
@@ -52,26 +51,70 @@ class MQTTHandler:
         callback,
         state: State | None = None,
         wlan_handler: object = None,
+        cfg: dict | None = None,
     ) -> None:
         self.callback = callback
         self.connection_event = asyncio.Event()
+        self._cfg = cfg if cfg is not None else load_config()
+        self._id = self._cfg["id"]
+        self._broker = self._cfg["mqtt_broker"]
+        self._user = self._cfg["mqtt_user"]
+        self._password = self._cfg["mqtt_password"]
+        self._log_to_mqtt = bool(self._cfg.get("log_to_mqtt", True))
+
+        device_id = self._id
+        self.discover_topic = f"homeassistant/device/{device_id}/config"
+        self.status_topic = f"{device_id}/status"
+        self.target_temp_state_topic = f"{device_id}/target_temp/state"
+        self.target_temp_set_topic = f"{device_id}/target_temp/set"
+        self.mode_state_topic = f"{device_id}/mode/state"
+        self.mode_set_topic = f"{device_id}/mode/set"
+        self.action_topic = f"{device_id}/action"
+        self.sensor_temp_topic = f"{device_id}/sensor/temperature"
+        self.sensor_hum_topic = f"{device_id}/sensor/humidity"
+        self.sensor_pres_topic = f"{device_id}/sensor/pressure"
+        self.sensor_err_topic = f"{device_id}/sensor/error"
+        self.log_topic = f"{device_id}/log"
+        self.logs_get_topic = f"{device_id}/logs/get"
+        self.logs_response_topic = f"{device_id}/logs/response"
+        self.config_set_topic = f"{device_id}/config/set"
+        self.config_get_topic = f"{device_id}/config/get"
+        self.config_state_topic = f"{device_id}/config/state"
+        self.enable_display_set_topic = f"{device_id}/config/enable_display/set"
+        self.enable_display_state_topic = f"{device_id}/config/enable_display/state"
+        self.enable_rotary_set_topic = f"{device_id}/config/enable_rotary_encoder/set"
+        self.enable_rotary_state_topic = (
+            f"{device_id}/config/enable_rotary_encoder/state"
+        )
+        self.system_reboot_topic = f"{device_id}/system/reboot"
+        self.system_rssi_topic = f"{device_id}/system/rssi"
+        self.system_version_topic = f"{device_id}/system/version"
+        self.ota_set_topic = f"{device_id}/ota/set"
+        self.ota_state_topic = f"{device_id}/ota/state"
+
         self._connected = False
         self._state = state
         self._wlan_handler = wlan_handler
         self._last_tx_ms = time.ticks_ms()
+        self._last_rssi_ms = time.ticks_ms()
+        self._last_rssi_val = None
         self._connected_link_generation = 0
         self._discovery_published = False
         self.client = self._create_client()
 
+    def apply_config(self, cfg: dict) -> None:
+        self._cfg = cfg
+        self._log_to_mqtt = bool(cfg.get("log_to_mqtt", True))
+
     def _create_client(self) -> MQTTClient:
         client = MQTTClient(
-            client_id=ID,
-            server=MQTT_BROKER,
-            user=MQTT_USER,
-            password=MQTT_PASSWORD,
+            client_id=self._id,
+            server=self._broker,
+            user=self._user,
+            password=self._password,
             keepalive=KEEPALIVE_S,
         )
-        client.set_last_will(STATUS, "offline", retain=True)
+        client.set_last_will(self.status_topic, "offline", retain=True)
         client.set_callback(self.callback)
         return client
 
@@ -126,7 +169,7 @@ class MQTTHandler:
                     not self._wlan_connected()
                     or self._wlan_link_generation() != self._connected_link_generation
                 ):
-                    print("WLAN changed or dropped; resetting MQTT connection.")
+                    logger.warn("mqtt", "WLAN changed or dropped; resetting MQTT")
                     self._disconnect()
                     continue
 
@@ -140,9 +183,15 @@ class MQTTHandler:
                         self.client.ping()
                         self._last_tx_ms = now
 
+                    if time.ticks_diff(now, self._last_rssi_ms) >= RSSI_INTERVAL_MS:
+                        self._last_rssi_ms = now
+                        self.publish_rssi()
+
+                    self.flush_logs()
+
                     await asyncio.sleep(CHECK_INTERVAL)
                 except Exception as e:
-                    print("MQTT loop error:", e)
+                    logger.warn("mqtt", f"MQTT loop error: {e}")
                     self._disconnect()
             else:
                 if not self._wlan_connected():
@@ -166,13 +215,15 @@ class MQTTHandler:
             with open("files/discovery.json", "r") as f:
                 discovery_data = json.load(f)
         except Exception as e:
-            print("MQTT discovery load error:", e)
+            logger.warn("mqtt", f"MQTT discovery load error: {e}")
             return
 
         if isinstance(discovery_data, dict):
             discovery_data.pop("_meta", None)
 
-        self.client.publish(DISCOVER, json.dumps(discovery_data), retain=True)
+        self.client.publish(
+            self.discover_topic, json.dumps(discovery_data), retain=True
+        )
 
     def connect(self) -> None:
         if self._connected:
@@ -185,27 +236,40 @@ class MQTTHandler:
         try:
             self._close_client()
             self.client = self._create_client()
-            print("connecting to mqtt broker...")
+            logger.info("mqtt", "Connecting to MQTT broker...")
             self.client.connect(timeout=SOCKET_TIMEOUT_S)
             self._set_socket_timeout()
 
             if not self._discovery_published:
                 self._publish_discovery()
                 self._discovery_published = True
-            self.client.subscribe(TARGET_TEMP_SET)
-            self.client.subscribe(MODE_SET)
+            self.client.subscribe(self.target_temp_set_topic)
+            self.client.subscribe(self.mode_set_topic)
+            self.client.subscribe(self.logs_get_topic)
+            self.client.subscribe(self.config_set_topic)
+            self.client.subscribe(self.config_get_topic)
+            self.client.subscribe(self.enable_display_set_topic)
+            self.client.subscribe(self.enable_rotary_set_topic)
+            self.client.subscribe(self.system_reboot_topic)
+            self.client.subscribe(self.ota_set_topic)
             self._set_socket_timeout()
-            self.client.publish(STATUS, "online", retain=True)
+            self.client.publish(self.status_topic, "online", retain=True)
+            self.client.publish(self.system_version_topic, APP_VERSION, retain=True)
 
             self._last_tx_ms = time.ticks_ms()
+            self._last_rssi_ms = time.ticks_ms()
+            self._last_rssi_val = None
             self._connected_link_generation = self._wlan_link_generation()
-            print("mqtt broker connected.")
+            logger.info("mqtt", "MQTT broker connected")
             self._set_connected(True)
 
             # Aktuellen Zustand direkt nach dem Verbinden/Reconnect synchronisieren
             self.publish_full_state()
+            self.publish_config()
+            self.publish_rssi(force=True)
+            self.publish_ota_state("idle")
         except Exception as e:
-            print("MQTT connection failed:", e)
+            logger.warn("mqtt", f"MQTT connection failed: {e}")
             self._disconnect()
 
     def publish(self, topic: str, msg: str, retain: bool = False) -> None:
@@ -217,8 +281,73 @@ class MQTTHandler:
             self.client.publish(topic, msg, retain)
             self._last_tx_ms = time.ticks_ms()
         except Exception as e:
-            print("MQTT publish error:", e)
+            logger.warn("mqtt", f"MQTT publish error: {e}")
             self._disconnect()
+
+    def flush_logs(self, limit: int = 10) -> None:
+        if not self._connected:
+            return
+        batch = logger.drain_mqtt_queue(limit=limit)
+        if not self._log_to_mqtt:
+            return
+        for entry_json in batch:
+            if not self._connected:
+                break
+            self.publish(self.log_topic, entry_json)
+
+    def publish_log_history(self) -> None:
+        if not self._connected:
+            return
+        self.publish(self.logs_response_topic, logger.get_history_json())
+
+    def publish_config(self, cfg: dict | None = None) -> None:
+        if not self._connected:
+            return
+        target_cfg = cfg if cfg is not None else self._cfg
+        mac = (
+            self._wlan_handler.mac_address()
+            if self._wlan_handler is not None
+            and hasattr(self._wlan_handler, "mac_address")
+            else ""
+        )
+        self.publish(
+            self.config_state_topic,
+            json.dumps(public_config_view(target_cfg, mac=mac)),
+            retain=True,
+        )
+        self.publish(
+            self.enable_display_state_topic,
+            "ON" if target_cfg.get("enable_display", True) else "OFF",
+            retain=True,
+        )
+        self.publish(
+            self.enable_rotary_state_topic,
+            "ON" if target_cfg.get("enable_rotary_encoder", True) else "OFF",
+            retain=True,
+        )
+
+    def publish_rssi(self, force: bool = False) -> None:
+        if not self._connected or self._wlan_handler is None:
+            return
+        if not hasattr(self._wlan_handler, "rssi"):
+            return
+        rssi_val = self._wlan_handler.rssi()
+        if rssi_val is None:
+            return
+        if (
+            not force
+            and self._last_rssi_val is not None
+            and abs(rssi_val - self._last_rssi_val) < 2
+        ):
+            return
+        self._last_rssi_val = rssi_val
+        self.publish(self.system_rssi_topic, str(rssi_val))
+
+    def publish_ota_state(self, state: str, detail: str = "") -> None:
+        if not self._connected:
+            return
+        text = state if not detail else f"{state}: {detail}"
+        self.publish(self.ota_state_topic, text)
 
     def publish_full_state(self, state: State | None = None) -> None:
         target_state = state if state is not None else self._state
@@ -226,18 +355,24 @@ class MQTTHandler:
             return
 
         sensor_healthy = bool(target_state.get(SENSOR_HEALTHY_STATE_KEY))
-        self.publish(SENSOR_ERROR, "OFF" if sensor_healthy else "ON")
+        self.publish(self.sensor_err_topic, "OFF" if sensor_healthy else "ON")
         if sensor_healthy:
             self.publish(
-                SENSOR_TEMPERATURE, str(target_state.get(TEMPERATURE_STATE_KEY))
+                self.sensor_temp_topic,
+                str(target_state.get(TEMPERATURE_STATE_KEY)),
             )
-            self.publish(SENSOR_HUMIDITY, str(target_state.get(HUMIDITY_STATE_KEY)))
-            self.publish(SENSOR_PRESSURE, str(target_state.get(PRESSURE_STATE_KEY)))
+            self.publish(
+                self.sensor_hum_topic, str(target_state.get(HUMIDITY_STATE_KEY))
+            )
+            self.publish(
+                self.sensor_pres_topic, str(target_state.get(PRESSURE_STATE_KEY))
+            )
         self.publish(
-            TARGET_TEMP_STATE, str(target_state.get(TARGET_TEMPERATURE_STATE_KEY))
+            self.target_temp_state_topic,
+            str(target_state.get(TARGET_TEMPERATURE_STATE_KEY)),
         )
-        self.publish(MODE_STATE, str(target_state.get(MODE_STATE_KEY)))
-        self.publish(ACTION_STATE, self._resolve_action(target_state))
+        self.publish(self.mode_state_topic, str(target_state.get(MODE_STATE_KEY)))
+        self.publish(self.action_topic, self._resolve_action(target_state))
 
     @staticmethod
     def _resolve_action(state: State) -> str:
@@ -253,18 +388,21 @@ class MQTTHandler:
 
         if SENSOR_HEALTHY_STATE_KEY in delta:
             sensor_healthy = bool(state.get(SENSOR_HEALTHY_STATE_KEY))
-            self.publish(SENSOR_ERROR, "OFF" if sensor_healthy else "ON")
+            self.publish(self.sensor_err_topic, "OFF" if sensor_healthy else "ON")
         if TEMPERATURE_STATE_KEY in delta:
-            self.publish(SENSOR_TEMPERATURE, str(state.get(TEMPERATURE_STATE_KEY)))
+            self.publish(
+                self.sensor_temp_topic, str(state.get(TEMPERATURE_STATE_KEY))
+            )
         if HUMIDITY_STATE_KEY in delta:
-            self.publish(SENSOR_HUMIDITY, str(state.get(HUMIDITY_STATE_KEY)))
+            self.publish(self.sensor_hum_topic, str(state.get(HUMIDITY_STATE_KEY)))
         if PRESSURE_STATE_KEY in delta:
-            self.publish(SENSOR_PRESSURE, str(state.get(PRESSURE_STATE_KEY)))
+            self.publish(self.sensor_pres_topic, str(state.get(PRESSURE_STATE_KEY)))
         if TARGET_TEMPERATURE_STATE_KEY in delta:
             self.publish(
-                TARGET_TEMP_STATE, str(state.get(TARGET_TEMPERATURE_STATE_KEY))
+                self.target_temp_state_topic,
+                str(state.get(TARGET_TEMPERATURE_STATE_KEY)),
             )
         if MODE_STATE_KEY in delta:
-            self.publish(MODE_STATE, str(state.get(MODE_STATE_KEY)))
+            self.publish(self.mode_state_topic, str(state.get(MODE_STATE_KEY)))
         if RELAY_ACTIVE_STATE_KEY in delta or MODE_STATE_KEY in delta:
-            self.publish(ACTION_STATE, self._resolve_action(state))
+            self.publish(self.action_topic, self._resolve_action(state))

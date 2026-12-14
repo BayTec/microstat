@@ -1,4 +1,5 @@
 from framebuf import FrameBuffer, MONO_HLSB
+import logger
 from mode import AUTO_MODE, HEAT_MODE, OFF_MODE
 from state import (
 	State,
@@ -209,8 +210,9 @@ class Display:
 
 		try:
 			self.display = SH1106_I2C(WIDTH, HEIGHT, self.i2c)
+			logger.info("display", "SH1106 OLED initialized")
 		except Exception as e:
-			print("OLED display unavailable, running headless:", e)
+			logger.warn("display", f"OLED display unavailable, running headless: {e}")
 			self.display = None
 
 	def available(self) -> bool:
@@ -268,4 +270,4 @@ class Display:
 				display.text(hint_text, hint_x, 38)
 			display.show()
 		except Exception as e:
-			print("OLED display update error:", e)
+			logger.warn("display", f"OLED display update error: {e}")
