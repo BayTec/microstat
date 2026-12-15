@@ -43,7 +43,7 @@ SDA_PIN = const(21)
 # /--- PIN assignment ---
 
 # --- I2C ---
-I2C_FREQ = const(400000)
+I2C_FREQ = const(100000)
 # /--- I2C ---
 
 # --- FIXED VALUES WLANhandler
@@ -126,7 +126,9 @@ class App:
         )
 
         self.i2c = I2C(0, scl=Pin(SCL_PIN), sda=Pin(SDA_PIN), freq=I2C_FREQ)
-        self.thermostat = Thermostat(scl=SCL_PIN, sda=SDA_PIN, i2c=self.i2c)
+        self.thermostat = Thermostat(
+            scl=SCL_PIN, sda=SDA_PIN, i2c=self.i2c, freq=I2C_FREQ
+        )
         if enable_display:
             self.display = Display(scl=SCL_PIN, sda=SDA_PIN, i2c=self.i2c)
         else:

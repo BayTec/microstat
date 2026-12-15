@@ -17,7 +17,7 @@ from micropython import const
 
 WIDTH = const(128)
 HEIGHT = const(64)
-FREQUENCY = const(400000)
+FREQUENCY = const(100000)
 
 STATUS_ICON_Y = const(2)
 WIFI_ICON_X = const(111)
