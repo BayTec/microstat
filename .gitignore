@@ -2,3 +2,4 @@ src/config.py
 src/files/*
 server/data/*
 server/.env
+server/__pycache__/*
