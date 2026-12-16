@@ -37,7 +37,8 @@ class FleetDB:
                     app_version TEXT,
                     ota_state TEXT,
                     config_json TEXT,
-                    last_seen INTEGER
+                    last_seen INTEGER,
+                    hidden INTEGER NOT NULL DEFAULT 0
                 );
 
                 CREATE TABLE IF NOT EXISTS logs (
@@ -54,6 +55,14 @@ class FleetDB:
                     ON logs(device_id, id DESC);
                 """
             )
+            cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(devices)").fetchall()
+            }
+            if "hidden" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE devices ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0"
+                )
             self._conn.commit()
 
     def upsert_field(self, device_id: str, **fields: Any) -> None:
@@ -132,14 +141,17 @@ class FleetDB:
             )
             self._conn.commit()
 
-    def list_devices(self) -> list[dict[str, Any]]:
+    def list_devices(self, include_hidden: bool = False) -> list[dict[str, Any]]:
+        where = "" if include_hidden else "WHERE hidden = 0 "
+        order = "hidden ASC, device_id ASC" if include_hidden else "device_id ASC"
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM devices ORDER BY device_id ASC"
+                f"SELECT * FROM devices {where}ORDER BY {order}"
             ).fetchall()
         result = []
         for row in rows:
             d = dict(row)
+            d["hidden"] = bool(d.get("hidden", 0))
             raw_cfg = d.pop("config_json", None)
             try:
                 d["config"] = json.loads(raw_cfg) if raw_cfg else None
@@ -147,6 +159,36 @@ class FleetDB:
                 d["config"] = None
             result.append(d)
         return result
+
+    def count_hidden_devices(self) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt FROM devices WHERE hidden = 1"
+            ).fetchone()
+        return int(row["cnt"]) if row else 0
+
+    def set_hidden(self, device_id: str, hidden: bool) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE devices SET hidden = ? WHERE device_id = ?",
+                (1 if hidden else 0, device_id),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def delete_device(self, device_id: str, delete_logs: bool = True) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM devices WHERE device_id = ?",
+                (device_id,),
+            )
+            if delete_logs:
+                self._conn.execute(
+                    "DELETE FROM logs WHERE device_id = ?",
+                    (device_id,),
+                )
+            self._conn.commit()
+            return cur.rowcount > 0
 
     def list_logs(
         self,

@@ -22,6 +22,23 @@ SRC_DIR = os.environ.get(
 DB_PATH = os.environ.get("MICROSTAT_DB_PATH", "/tmp/microstat_fleet.db")
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
 
+RETAINED_SUBTOPICS = (
+    "status",
+    "action",
+    "mode/state",
+    "target_temp/state",
+    "sensor/temperature",
+    "sensor/humidity",
+    "sensor/pressure",
+    "sensor/error",
+    "system/rssi",
+    "system/version",
+    "ota/state",
+    "config/state",
+    "config/enable_display/state",
+    "config/enable_rotary_encoder/state",
+)
+
 db = FleetDB(DB_PATH)
 
 
@@ -59,6 +76,8 @@ def _on_mqtt_message(client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) 
     device_id = parts[0]
     subtopic = "/".join(parts[1:])
     payload = msg.payload.decode("utf-8", errors="replace").strip()
+    if not payload:
+        return
 
     if subtopic == "status":
         db.upsert_field(device_id, status=payload)
@@ -146,6 +165,18 @@ def _base_url(request: Request) -> str:
     return str(request.base_url).rstrip("/")
 
 
+def _clear_retained_mqtt_topics(device_id: str) -> None:
+    if not device_id or any(ch in device_id for ch in ("/", "+", "#")):
+        return
+    topics = [f"{device_id}/{sub}" for sub in RETAINED_SUBTOPICS]
+    topics.append(f"homeassistant/device/{device_id}/config")
+    for topic in topics:
+        try:
+            mqtt_client.publish(topic, "", retain=True)
+        except Exception:
+            pass
+
+
 @app.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
     with open(os.path.join(static_dir, "index.html"), "r", encoding="utf-8") as f:
@@ -153,11 +184,35 @@ def index() -> HTMLResponse:
 
 
 @app.get("/api/devices")
-def api_devices() -> dict[str, Any]:
+def api_devices(include_hidden: bool = False) -> dict[str, Any]:
     return {
         "latest_version": read_app_version(SRC_DIR),
-        "devices": db.list_devices(),
+        "devices": db.list_devices(include_hidden=include_hidden),
+        "hidden_count": db.count_hidden_devices(),
     }
+
+
+@app.post("/api/devices/{device_id}/hidden")
+async def api_set_hidden(device_id: str, request: Request) -> dict[str, Any]:
+    body = await request.json()
+    hidden = bool(body.get("hidden", True))
+    if not db.set_hidden(device_id, hidden):
+        raise HTTPException(status_code=404, detail="Device not found")
+    return {"status": "ok", "device_id": device_id, "hidden": hidden}
+
+
+@app.delete("/api/devices/{device_id}")
+def api_delete_device(
+    device_id: str,
+    clear_mqtt: bool = True,
+    delete_logs: bool = True,
+) -> dict[str, str]:
+    deleted = db.delete_device(device_id, delete_logs=delete_logs)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Device not found")
+    if clear_mqtt:
+        _clear_retained_mqtt_topics(device_id)
+    return {"status": "deleted", "device_id": device_id}
 
 
 @app.get("/api/logs")

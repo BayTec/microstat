@@ -50,6 +50,8 @@
     .btn.primary { background: #0284c7; border-color: #0369a1; }
     .btn.primary:hover { background: #0369a1; }
     .btn.warn { background: #b45309; border-color: #92400e; }
+    .btn.danger { background: #991b1b; border-color: #7f1d1d; }
+    .btn.danger:hover { background: #b91c1c; }
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
@@ -65,6 +67,7 @@
       flex-direction: column;
       gap: 12px;
     }
+    .card.hidden-device { opacity: 0.65; border-style: dashed; }
     .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
     .badge {
       padding: 2px 8px;
@@ -77,6 +80,7 @@
     .badge.offline { background: rgba(239, 68, 68, 0.2); color: #f87171; }
     .badge.heating { background: rgba(251, 146, 60, 0.22); color: var(--heat); }
     .badge.err { background: rgba(239, 68, 68, 0.25); color: #fca5a5; }
+    .badge.hidden-badge { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
     .metrics { display: flex; gap: 18px; align-items: baseline; }
     .temp-big { font-size: 2rem; font-weight: 700; }
     .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -135,6 +139,7 @@
       <div class="sub">Bundle Version: <strong id="latestVersion">-</strong></div>
     </div>
     <div class="controls">
+      <button id="toggleHiddenBtn" class="btn" onclick="toggleShowHidden()" style="display:none"></button>
       <button class="btn primary" onclick="otaAll()">Update All Online</button>
       <button class="btn" onclick="refresh()">Refresh</button>
     </div>
@@ -190,6 +195,11 @@
   <script>
     let cachedDevices = [];
     let editingDeviceId = null;
+    let showHidden = false;
+    try {
+      showHidden = localStorage.getItem("microstat_show_hidden") === "1";
+    } catch (_) {}
+    let hiddenCount = 0;
 
     function esc(s) {
       return String(s ?? "").replace(/[&<>"']/g, c => ({
@@ -197,21 +207,53 @@
       }[c]));
     }
 
+    function updateHiddenToggle() {
+      if (hiddenCount === 0 && showHidden) {
+        showHidden = false;
+        try {
+          localStorage.setItem("microstat_show_hidden", "0");
+        } catch (_) {}
+      }
+      const btn = document.getElementById("toggleHiddenBtn");
+      if (hiddenCount > 0 || showHidden) {
+        btn.style.display = "";
+        btn.textContent = showHidden
+          ? `Hide Hidden (${hiddenCount})`
+          : `Show Hidden (${hiddenCount})`;
+      } else {
+        btn.style.display = "none";
+      }
+    }
+
+    function toggleShowHidden() {
+      showHidden = !showHidden;
+      try {
+        localStorage.setItem("microstat_show_hidden", showHidden ? "1" : "0");
+      } catch (_) {}
+      refresh();
+    }
+
     async function loadDevices() {
-      const res = await fetch("/api/devices");
+      const res = await fetch(`/api/devices?include_hidden=${showHidden ? "true" : "false"}`);
       const data = await res.json();
       document.getElementById("latestVersion").textContent = data.latest_version || "-";
       cachedDevices = data.devices || [];
+      hiddenCount = data.hidden_count || 0;
+      updateHiddenToggle();
 
       const sel = document.getElementById("logDeviceFilter");
       const prev = sel.value;
       sel.innerHTML = `<option value="">All devices</option>` +
         cachedDevices.map(d => `<option value="${esc(d.device_id)}">${esc(d.device_id)}</option>`).join("");
-      sel.value = prev;
+      sel.value = cachedDevices.some(d => d.device_id === prev) ? prev : "";
 
       const grid = document.getElementById("devicesGrid");
       if (!cachedDevices.length) {
-        grid.innerHTML = `<div class="panel sub">No thermostats seen on MQTT yet.</div>`;
+        if (hiddenCount > 0 && !showHidden) {
+          grid.innerHTML = `<div class="panel sub">All ${hiddenCount} thermostat(s) are hidden. Click "Show Hidden" above to view them.</div>`;
+        } else {
+          grid.innerHTML = `<div class="panel sub">No thermostats seen on MQTT yet.</div>`;
+        }
         return;
       }
 
@@ -219,14 +261,17 @@
         const statusCls = d.status === "online" ? "online" : "offline";
         const actionCls = d.action === "heating" ? "heating" : "";
         const errBadge = d.sensor_error === "ON" ? `<span class="badge err">SENSOR ERR</span>` : "";
+        const hiddenBadge = d.hidden ? `<span class="badge hidden-badge">hidden</span>` : "";
+        const cardCls = d.hidden ? "card hidden-device" : "card";
         return `
-          <div class="card">
+          <div class="${cardCls}">
             <div class="row">
               <div>
                 <strong>${esc(d.device_id)}</strong>
                 <div class="sub">${esc(d.mac || "MAC unknown")} · v${esc(d.app_version || "?")} · ${d.rssi ?? "?"} dBm</div>
               </div>
               <div class="controls">
+                ${hiddenBadge}
                 ${errBadge}
                 <span class="badge ${actionCls}">${esc(d.action || "-")}</span>
                 <span class="badge ${statusCls}">${esc(d.status || "unknown")}</span>
@@ -252,6 +297,8 @@
                 <button class="btn" onclick="selectLogs('${esc(d.device_id)}')">Logs</button>
                 <button class="btn primary" onclick="otaDevice('${esc(d.device_id)}')">OTA</button>
                 <button class="btn warn" onclick="rebootDevice('${esc(d.device_id)}')">Reboot</button>
+                <button class="btn" onclick="toggleDeviceHidden(${esc(JSON.stringify(d.device_id))}, ${!d.hidden})">${d.hidden ? "Unhide" : "Hide"}</button>
+                <button class="btn danger" onclick="deleteDevice(${esc(JSON.stringify(d.device_id))})">Delete</button>
               </div>
             </div>
           </div>
@@ -312,6 +359,35 @@
     async function rebootDevice(id) {
       if (!confirm(`Reboot ${id}?`)) return;
       await fetch(`/api/devices/${encodeURIComponent(id)}/reboot`, { method: "POST" });
+    }
+
+    async function toggleDeviceHidden(id, hidden) {
+      const res = await fetch(`/api/devices/${encodeURIComponent(id)}/hidden`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hidden }),
+      });
+      if (!res.ok) {
+        alert(`Failed to ${hidden ? "hide" : "unhide"} ${id}`);
+        return;
+      }
+      await refresh();
+    }
+
+    async function deleteDevice(id) {
+      const dev = cachedDevices.find(d => d.device_id === id);
+      const onlineNote = dev && dev.status === "online"
+        ? "\n\nNote: this device is currently online and will reappear if it keeps publishing on MQTT."
+        : "";
+      if (!confirm(`Delete ${id}? This removes the device, its stored logs, and clears its retained MQTT topics.${onlineNote}`)) {
+        return;
+      }
+      const res = await fetch(`/api/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (!res.ok) {
+        alert(`Failed to delete ${id}`);
+        return;
+      }
+      await refresh();
     }
 
     function openConfig(id) {
