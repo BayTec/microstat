@@ -2,7 +2,7 @@ import asyncio
 import logger
 import time
 from lib.bme280 import BME280
-from machine import Pin, SoftI2C
+from machine import Pin, I2C
 from micropython import const
 
 READ_INTERVAL = const(5)  # seconds
@@ -22,11 +22,9 @@ class Thermostat:
 	pressure: float
 	sensor_healthy: bool
 
-	_i2c: SoftI2C
+	_i2c: I2C
 	_scl: int
 	_sda: int
-	_scl_pin: Pin
-	_sda_pin: Pin
 	_freq: int
 	_sensor: BME280 | None
 	_address: int
@@ -39,7 +37,7 @@ class Thermostat:
 		self,
 		scl: int,
 		sda: int,
-		i2c: SoftI2C | None = None,
+		i2c: I2C | None = None,
 		freq: int = FREQUENCY,
 	) -> None:
 		self.sensor_event = asyncio.Event()
@@ -51,8 +49,6 @@ class Thermostat:
 
 		self._scl = scl
 		self._sda = sda
-		self._scl_pin = Pin(scl)
-		self._sda_pin = Pin(sda)
 		self._freq = freq
 		self._temp_samples = []
 		self._hum_samples = []
@@ -61,34 +57,38 @@ class Thermostat:
 		self._address = BME280_PRIMARY_ADDR
 
 		if i2c is None:
-			i2c = SoftI2C(scl=self._scl_pin, sda=self._sda_pin, freq=freq)
+			i2c = I2C(0, scl=Pin(scl), sda=Pin(sda), freq=freq)
 		self._i2c = i2c
 		try:
 			self._sensor = self._init_sensor()
 		except Exception as e:
-			scl_v, sda_v = self._read_bus_pins()
 			addrs_hex = [hex(a) for a in self._scan_i2c_addrs()]
 			logger.warn(
 				"thermostat",
-				f"BME280 init error: {e} (scl={scl_v}, sda={sda_v}, scan={addrs_hex})",
+				f"BME280 init error: {e} (scan={addrs_hex})",
 			)
 			self._sensor = None
 
-	def _read_bus_pins(self) -> tuple[int, int]:
+	def _sample_bus_with_pullup(self) -> tuple[int, int]:
+		"""Sample SCL/SDA with internal pull-ups enabled while I2C peripheral is detached."""
 		try:
-			return self._scl_pin.value(), self._sda_pin.value()
+			scl_in = Pin(self._scl, Pin.IN, Pin.PULL_UP)
+			sda_in = Pin(self._sda, Pin.IN, Pin.PULL_UP)
+			time.sleep_us(50)
+			return scl_in.value(), sda_in.value()
 		except Exception:
 			return -1, -1
 
 	def _recover_i2c_bus(self) -> None:
 		"""Bit-bang 9 SCL pulses and STOP to release a stuck I2C slave, then re-init."""
-		scl_before, sda_before = self._read_bus_pins()
 		try:
 			if hasattr(self._i2c, "deinit"):
 				try:
 					self._i2c.deinit()
 				except Exception:
 					pass
+
+			scl_before, sda_before = self._sample_bus_with_pullup()
 
 			scl_pin = Pin(self._scl, Pin.OPEN_DRAIN, Pin.PULL_UP, value=1)
 			sda_pin = Pin(self._sda, Pin.OPEN_DRAIN, Pin.PULL_UP, value=1)
@@ -108,13 +108,14 @@ class Thermostat:
 			sda_pin.value(1)
 			time.sleep_us(20)
 
+			scl_after, sda_after = self._sample_bus_with_pullup()
+
 			try:
-				self._i2c.init(scl=self._scl_pin, sda=self._sda_pin, freq=self._freq)
+				self._i2c.init(scl=Pin(self._scl), sda=Pin(self._sda), freq=self._freq)
 			except Exception:
-				self._i2c = SoftI2C(
-					scl=self._scl_pin, sda=self._sda_pin, freq=self._freq
+				self._i2c = I2C(
+					0, scl=Pin(self._scl), sda=Pin(self._sda), freq=self._freq
 				)
-			scl_after, sda_after = self._read_bus_pins()
 			logger.warn(
 				"thermostat",
 				f"I2C bus recovery (before: scl={scl_before}, sda={sda_before}; after: scl={scl_after}, sda={sda_after})",
@@ -187,11 +188,10 @@ class Thermostat:
 					or self._consecutive_errors == MAX_CONSECUTIVE_ERRORS
 					or self._consecutive_errors % ERROR_LOG_REPEAT_INTERVAL == 0
 				):
-					scl_v, sda_v = self._read_bus_pins()
 					addrs_hex = [hex(a) for a in self._scan_i2c_addrs()]
 					logger.warn(
 						"thermostat",
-						f"BME280 read error #{self._consecutive_errors}: {e} (scl={scl_v}, sda={sda_v}, scan={addrs_hex})",
+						f"BME280 read error #{self._consecutive_errors}: {e} (scan={addrs_hex})",
 					)
 				if (
 					self._consecutive_errors == I2C_RECOVERY_ERROR_THRESHOLD

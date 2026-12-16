@@ -12,7 +12,7 @@ from state import (
 	MQTT_CONNECTED_STATE_KEY,
 )
 from lib.sh1106 import SH1106_I2C
-from machine import Pin, SoftI2C
+from machine import Pin, I2C
 from micropython import const
 
 WIDTH = const(128)
@@ -199,12 +199,12 @@ def text_scaled(
 
 
 class Display:
-	i2c: SoftI2C
+	i2c: I2C
 	display: SH1106_I2C | None
 
-	def __init__(self, scl: int, sda: int, i2c: SoftI2C | None = None) -> None:
+	def __init__(self, scl: int, sda: int, i2c: I2C | None = None) -> None:
 		if i2c is None:
-			self.i2c = SoftI2C(scl=Pin(scl), sda=Pin(sda), freq=FREQUENCY)
+			self.i2c = I2C(0, scl=Pin(scl), sda=Pin(sda), freq=FREQUENCY)
 		else:
 			self.i2c = i2c
 

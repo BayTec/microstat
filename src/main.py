@@ -28,7 +28,7 @@ from relay import Relay
 from thermostat import Thermostat
 from display import Display
 from micropython import const
-from machine import Pin, SoftI2C, WDT
+from machine import I2C, Pin, WDT
 from asyncio_extensions import Subscription, subscribe_event
 
 # --- PIN assignment ---
@@ -125,7 +125,7 @@ class App:
             heat_mode_max_temp=self.cfg["heat_mode_max_temp"],
         )
 
-        self.i2c = SoftI2C(scl=Pin(SCL_PIN), sda=Pin(SDA_PIN), freq=I2C_FREQ)
+        self.i2c = I2C(0, scl=Pin(SCL_PIN), sda=Pin(SDA_PIN), freq=I2C_FREQ)
         self.thermostat = Thermostat(
             scl=SCL_PIN, sda=SDA_PIN, i2c=self.i2c, freq=I2C_FREQ
         )
